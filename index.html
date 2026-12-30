@@ -145,7 +145,9 @@ button.ghost{min-height:40px;padding:8px 10px}
 .m-label{min-width:7.2em;text-align:center;font-variant-numeric:tabular-nums}
 input[type=search],input[type=text],input[type=password],input[type=date],input[type=number],select,textarea{
   width:100%;min-height:40px;padding:8px 10px;border:1px solid var(--line-2);border-radius:var(--r);background:var(--card);font-size:16px}
-#pplSearch{width:150px;font-size:14px}
+#pplSearch,#dtPerson{width:150px;font-size:14px}
+#dtTotals{display:flex;flex-direction:column;gap:0}
+#dtTotals .list-line{padding:8px 4px}
 .banner{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;padding:10px 14px;border:1px solid var(--line-2);border-radius:var(--r);font-size:14px;background:var(--card);margin-bottom:18px}
 .banner.demo{border-color:var(--ochre);background:var(--ochre-bg);color:var(--ink)}
 
@@ -401,7 +403,8 @@ button.tv-name:hover{border-color:var(--ink)}
   .nav{display:none}
   .who small{display:none}
   .wrap{padding:14px 12px 96px}
-  .tabbar:not([hidden]){display:grid;grid-template-columns:repeat(3,1fr);position:fixed;left:0;right:0;bottom:0;background:var(--paper);border-top:1px solid var(--line-2);padding-bottom:env(safe-area-inset-bottom);z-index:20}
+  .tabbar:not([hidden]){display:grid;grid-template-columns:repeat(4,1fr);position:fixed;left:0;right:0;bottom:0;background:var(--paper);border-top:1px solid var(--line-2);padding-bottom:env(safe-area-inset-bottom);z-index:20}
+  body.role-member .tabbar:not([hidden]){grid-template-columns:repeat(2,1fr)}
   .tabbar button{min-height:52px;font-weight:500;color:var(--ink-2)}
   .tabbar button.on{color:var(--ink);font-weight:700;box-shadow:inset 0 2px 0 var(--ink)}
   .tools{gap:8px 14px}
@@ -431,7 +434,7 @@ button.tv-name:hover{border-color:var(--ink)}
   .btn,dialog form button[type=submit],.auth-form button{min-height:44px}
   .adm-row{flex-wrap:wrap}.adm-who{flex-basis:100%}
   .adm-leaders{grid-template-columns:1fr}
-  #pplSearch{flex:1;width:auto}
+  #pplSearch,#dtPerson{flex:1;width:auto}
   #toast{bottom:76px}
 }
 @media (prefers-reduced-motion:reduce){*{transition:none !important;animation:none !important}}
@@ -454,6 +457,7 @@ button.tv-name:hover{border-color:var(--ink)}
       <button type="button" data-view-btn="schedule">班表</button>
       <button type="button" data-view-btn="overview">總覽</button>
       <button type="button" data-view-btn="people">人員</button>
+      <button type="button" data-view-btn="detail">明細</button>
     </nav>
     <div class="top-right head-actions">
       <button type="button" class="sync-chip" id="syncChip"></button>
@@ -610,12 +614,52 @@ button.tv-name:hover{border-color:var(--ink)}
     <p class="hint" id="pplHint"></p>
     <div class="tbl-wrap" id="pplBody"></div>
   </section>
+
+  <!-- ===== 明細（加班請假） ===== -->
+  <section id="view-detail" class="view" aria-label="明細" hidden>
+    <div class="tools">
+      <div class="month-nav">
+        <button type="button" class="icon-btn" id="dtPrevM" aria-label="上個月"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m15 18-6-6 6-6"/></svg></button>
+        <h2 class="m-label" id="dtMonthLabel"></h2>
+        <button type="button" class="icon-btn" id="dtNextM" aria-label="下個月"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 18 6-6-6-6"/></svg></button>
+      </div>
+      <div class="scope" id="dtScope">
+        <div class="seg" id="dtGrpSeg" role="group" aria-label="組別">
+          <button type="button" data-dgrp="">全部</button>
+          <button type="button" data-dgrp="Recipe">Recipe</button>
+          <button type="button" data-dgrp="Inform">Inform</button>
+          <button type="button" data-dgrp="Review">Review</button>
+        </div>
+        <div class="seg" id="dtShiftSeg" role="group" aria-label="班別">
+          <button type="button" data-dshift="">全部</button>
+          <button type="button" data-dshift="DA">DA</button>
+          <button type="button" data-dshift="DB">DB</button>
+          <button type="button" data-dshift="NA">NA</button>
+          <button type="button" data-dshift="NB">NB</button>
+        </div>
+      </div>
+      <div class="tools-right">
+        <div class="seg" id="dtKindSeg" role="group" aria-label="類型">
+          <button type="button" data-dkind="">全部</button>
+          <button type="button" data-dkind="leave">請假</button>
+          <button type="button" data-dkind="ot">加班</button>
+        </div>
+        <select id="dtPerson" aria-label="姓名"></select>
+        <button type="button" class="btn sm" id="btnDetailCsv">匯出 CSV</button>
+      </div>
+    </div>
+    <p class="hint" id="dtHint"></p>
+    <div class="tbl-wrap" id="dtBody"></div>
+    <div class="sec-h"><h2>各人合計</h2></div>
+    <div id="dtTotals"></div>
+  </section>
 </main>
 
 <nav class="tabbar" id="tabBar" aria-label="主要畫面" hidden>
   <button type="button" data-view-btn="schedule">班表</button>
   <button type="button" data-view-btn="overview">總覽</button>
   <button type="button" data-view-btn="people">人員</button>
+  <button type="button" data-view-btn="detail">明細</button>
 </nav>
 
 <!-- ===== 對話框 ===== -->
@@ -646,12 +690,12 @@ button.tv-name:hover{border-color:var(--ink)}
     <ol class="only-admin">
       <li><b>「總覽」先看現在。</b>誰在班、各組實到幾人，接著是未來幾天的人力地圖，紅底就是缺人的班。</li>
       <li><b>「待處理」是要追的事。</b>人力缺口、請假還沒人代、加班還沒指定對象，點任何一列看當天名單。</li>
-      <li><b>「人員」看每個人。</b>出勤統計、月班表、匯出 CSV；要替組員登記就按那個人的「代登記」。</li>
+      <li><b>「人員」看每個人。</b>出勤統計、月班表、匯出 CSV；要替組員登記就按那個人的「代登記」。「明細」列出本月請假與加班，可篩選並匯出 CSV。</li>
     </ol>
     <ol class="not-admin">
       <li><b>深色格子是你的上班日。</b>要請假就點那一天，按「請假」，馬上生效，不用等審核。</li>
       <li><b>淺色格子是你的休假日。</b>想加班或幫對班代班，點那一天按「登記加班」。不能加班的日子會直接告訴你原因。</li>
-      <li><b>請假後要有人代班。</b>按「求代班」把訊息傳給對班同事；月底前沒人代班會留下紀錄。</li>
+      <li><b>請假後要有人代班。</b>按「求代班」把訊息傳給對班同事；月底前沒人代班會留下紀錄。「明細」可查看請假與加班紀錄。</li>
     </ol>
     <h3>格子上的記號</h3>
     <div class="keys">
@@ -666,7 +710,7 @@ button.tv-name:hover{border-color:var(--ink)}
     </div>
     <div class="only-lead">
       <h3 class="not-admin">組長還可以</h3>
-      <p class="hint not-admin">「總覽」看現在誰在班、未來哪天缺人、哪些請假還沒人代；「人員」看每個人的出勤統計與月班表，也可以替組員登記或匯出 CSV。</p>
+      <p class="hint not-admin">「總覽」看現在誰在班、未來哪天缺人、哪些請假還沒人代；「人員」看每個人的出勤統計與月班表，也可以替組員登記或匯出 CSV。「明細」列出本班與對班的請假與加班。</p>
     </div>
     <button type="button" class="btn primary" id="btnHelpOk">開始使用</button>
   </div>
@@ -904,10 +948,11 @@ function buildSeedState() {
       '16': { leave: { DA: ['陳怡君', '張家豪'] }, ot: { DB: [] } },
       '19': { leave: { DB: ['李冠宇', '劉雅雯'] }, ot: { DA: [] } },
       '20': { leave: { DA: ['張家豪'] }, ot: { DB: ['李冠宇'] }, cover: { DB: { '李冠宇': '張家豪' } } },
+      '21': { leave: { DA: ['林柏翰'] }, ot: { DB: [] } },
       '22': { leave: { DB: ['吳佩珊', '劉雅雯'] }, ot: { DA: ['陳怡君'] } },
       '17': { leave: { NA: ['鄭詩涵'] }, ot: { NB: ['楊宗翰'] }, cover: { NB: { '楊宗翰': '鄭詩涵' } } },
       '18': { leave: { DB: ['吳佩珊', '周哲瑋'], NB: ['賴佳穎', '郭明哲'] }, ot: { DA: ['黃郁婷'], NA: ['蔡承恩'] }, cover: { DA: { '黃郁婷': '吳佩珊' } } },
-      '23': { leave: { NB: ['洪婉婷'] }, ot: { NA: [] } }
+      '23': { leave: { NB: ['洪婉婷'] }, ot: { DA: ['林柏翰'], NA: [] } }
     },
     Inform: {
       '17': { leave: { DA: ['陳俊宏', '張育誠'] }, ot: { DB: [] } },
@@ -2199,7 +2244,8 @@ function openToday() {
    第二版畫面層：班表（月曆／清單＋當日面板）、總覽、人員
    排班規則、登入與同步沿用第一版，這裡只負責呈現與操作入口。
    ===================================================================== */
-let view = 'schedule';                       // schedule | overview | people
+let view = 'schedule';                       // schedule | overview | people | detail
+let dtName = '', dtGroup = '', dtShift = '', dtKind = '';
 let calMode = LS.getItem('shift2.calMode') === 'list' ? 'list' : 'grid';
 let listPast = false;
 let sheet = null;                            // 開啟中的當日面板 {mk, grp, dn, d}
@@ -2405,22 +2451,25 @@ const toCsv = rows => '\uFEFF' + rows.map(r => r.map(csvCell).join(',')).join('\
 /* ===================== 主繪製 ===================== */
 function render() {
   if (!user) return;
-  if (isMember()) view = 'schedule';
+  if (isMember() && view !== 'schedule' && view !== 'detail') view = 'schedule';
   document.body.dataset.view = view;
   renderIdentity();
-  $('viewNav').hidden = $('tabBar').hidden = isMember();
+  $('viewNav').hidden = $('tabBar').hidden = false;
   document.querySelectorAll('[data-view-btn]').forEach(b => {
-    const on = b.dataset.viewBtn === view;
+    const v = b.dataset.viewBtn;
+    b.hidden = isMember() && (v === 'overview' || v === 'people');
+    const on = v === view;
     b.classList.toggle('on', on);
     if (on) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current');
   });
-  for (const v of ['schedule', 'overview', 'people']) $('view-' + v).hidden = v !== view;
+  for (const v of ['schedule', 'overview', 'people', 'detail']) $('view-' + v).hidden = v !== view;
   $('demoBanner').hidden = !demo;
   $('btnIcs').hidden = !hasMe();
   $('btnPin').textContent = isAdmin() ? '修改管理員密碼' : '修改 PIN';
   if (view === 'schedule') renderSchedule();
   else if (view === 'overview') renderOverview();
-  else renderPeople();
+  else if (view === 'people') renderPeople();
+  else renderDetail();
   if ($('dayDlg').open && sheet) renderDaySheet();
 }
 
@@ -2961,13 +3010,119 @@ function exportPeopleCsv() {
   download('shift-' + g + '-' + monthKey + '-' + (pplMode === 'matrix' ? 'roster' : 'stats') + '.csv', 'text/csv;charset=utf-8', toCsv(out));
 }
 
+/* ===================== 加班請假明細（只讀，由月份資料推導） ===================== */
+function inDetailScope(p) {
+  if (isAdmin()) return true;
+  if (isLeader()) return canManage(p);
+  return Boolean(user && p.name === user.name && p.group === user.group && p.shift === user.shift);
+}
+function detailPeople() {
+  return GROUPS.flatMap(g => SHIFTS.flatMap(s => (state.roster[g][s] || []).map(n => ({ name: n, group: g, shift: s })))).filter(inDetailScope);
+}
+function listMonthEvents(mk) {
+  const events = [], nDays = daysInMonth(mk), covers = new Map();
+  const cvOf = (g, dn, d) => {
+    const k = g + '|' + dn + '|' + d;
+    if (!covers.has(k)) covers.set(k, dayCovers(mk, g, dn, d));
+    return covers.get(k);
+  };
+  for (const p of detailPeople()) {
+    const dn = shiftDN(p.shift);
+    for (let d = 1; d <= nDays; d++) {
+      const rec = getDayRec(mk, p.group, d), duty = dutyShiftFor(dn, mk, d), date = dateOf(mk, d);
+      if (duty === p.shift) {
+        if (!getShiftArr(rec.leave, p.shift).includes(p.name)) continue;
+        const by = cvOf(p.group, dn, d).byLeave[p.name];
+        events.push({ date, mk, d, name: p.name, group: p.group, shift: p.shift, kind: 'leave', hours: 0, counted: true, detail: by ? '由 ' + by + ' 代班' : '未找到代班' });
+      } else if (getShiftArr(rec.ot, p.shift).includes(p.name)) {
+        const regs = getShiftArr(rec.ot, p.shift), q = otQueue(mk, p.group, d, p.shift, regs);
+        const wait = q.wait.includes(p.name), counted = !wait && !q.lot;
+        const cv = cvOf(p.group, dn, d);
+        const detail = wait ? '候補' : (otStatusText(cv, p.name) || (q.lot ? '待抽籤' : '加班'));
+        events.push({ date, mk, d, name: p.name, group: p.group, shift: p.shift, kind: 'ot', hours: counted ? LAW.otH : 0, counted, detail });
+      }
+    }
+  }
+  return events.sort((a, b) => a.date.localeCompare(b.date) || a.group.localeCompare(b.group) || SHIFTS.indexOf(a.shift) - SHIFTS.indexOf(b.shift) || a.name.localeCompare(b.name, 'zh-Hant'));
+}
+function filterEvents(events, f) {
+  return events.filter(e => (!f.name || e.name === f.name) && (!f.group || e.group === f.group) && (!f.shift || e.shift === f.shift) && (!f.kind || e.kind === f.kind));
+}
+function personTotals(events) {
+  const map = new Map();
+  for (const e of events) {
+    const key = e.group + '|' + e.shift + '|' + e.name;
+    let t = map.get(key);
+    if (!t) { t = { name: e.name, group: e.group, shift: e.shift, otDays: 0, otHours: 0, leaveDays: 0 }; map.set(key, t); }
+    if (e.kind === 'leave') t.leaveDays++;
+    else if (e.counted) { t.otDays++; t.otHours += e.hours; }
+  }
+  return [...map.values()].sort((a, b) => a.name.localeCompare(b.name, 'zh-Hant') || SHIFTS.indexOf(a.shift) - SHIFTS.indexOf(b.shift));
+}
+function currentDetailFilter() {
+  return { month: monthKey, name: dtName, group: dtGroup, shift: dtShift, kind: dtKind };
+}
+function filteredDetailEvents() {
+  return filterEvents(listMonthEvents(monthKey), currentDetailFilter());
+}
+function fillDtPerson(people) {
+  const names = [...new Set(people.map(p => p.name))].sort((a, b) => a.localeCompare(b, 'zh-Hant'));
+  const sel = $('dtPerson');
+  sel.replaceChildren(el('option', { value: '', text: '全部' }), ...names.map(n => el('option', { value: n, text: n })));
+  if (dtName && !names.includes(dtName)) dtName = '';
+  sel.value = dtName;
+}
+function renderDetail() {
+  const { y, mo } = parseMonth(monthKey);
+  $('dtMonthLabel').textContent = y + ' 年 ' + mo + ' 月';
+  if (dtShift && !isAdmin() && !isMember() && !canManage({ shift: dtShift })) dtShift = '';
+  const people = detailPeople();
+  fillDtPerson(people);
+  $('dtScope').hidden = isMember();
+  $('dtPerson').hidden = isMember();
+  seg('dtGrpSeg', 'dgrp', dtGroup); seg('dtShiftSeg', 'dshift', dtShift); seg('dtKindSeg', 'dkind', dtKind);
+  $('dtShiftSeg').querySelectorAll('button').forEach(b => { b.hidden = Boolean(b.dataset.dshift) && !isAdmin() && !isMember() && !canManage({ shift: b.dataset.dshift }); });
+  const rows = filteredDetailEvents();
+  const who = isMember() ? '只列出你自己的請假與加班。' : isAdmin() ? '' : '只列出你可以管理的本班與對班。';
+  $('dtHint').textContent = '候補與待抽籤列出但不計加班天數與時數。每次計入的加班為 ' + LAW.otH + ' 小時。' + who;
+  if (!rows.length) {
+    $('dtBody').replaceChildren(el('div', { class: 'empty', style: 'padding:22px 16px' }, [el('b', { text: '這個月沒有符合的請假或加班紀錄。' }), '換個月份、姓名、組別、班別或類型再看。']));
+    $('dtTotals').replaceChildren(el('p', { class: 'hint', text: '沒有可合計的列。' }));
+    return;
+  }
+  const head = el('tr', {}, ['日期', '姓名', '組別', '班別', '類型', '時數', '說明'].map(t => el('th', { scope: 'col', class: t === '時數' ? 'n' : null, text: t })));
+  const body = rows.map(e => el('tr', { 'data-kind': e.kind, 'data-name': e.name, 'data-group': e.group, 'data-shift': e.shift }, [
+    el('td', { text: e.date }),
+    el('th', { scope: 'row', text: e.name }),
+    el('td', { text: e.group }),
+    el('td', { text: e.shift }),
+    el('td', { text: e.kind === 'leave' ? '請假' : '加班' }),
+    el('td', { class: 'n', text: e.kind === 'ot' && e.counted ? String(e.hours) : '—' }),
+    el('td', { text: e.detail })
+  ]));
+  $('dtBody').replaceChildren(el('table', {}, [el('thead', {}, [head]), el('tbody', {}, body)]));
+  const totals = personTotals(rows);
+  $('dtTotals').replaceChildren(...totals.map(t => el('div', { class: 'list-line' }, [
+    el('span', { text: t.name + '　' + t.group + ' ' + t.shift }),
+    el('span', { text: '請假 ' + t.leaveDays + ' 天・加班 ' + t.otDays + ' 天・' + t.otHours + ' 小時' })
+  ])));
+}
+function exportDetailCsv() {
+  const rows = filteredDetailEvents();
+  if (!rows.length) return toast('沒有可匯出的資料');
+  const out = [['日期', '姓名', '組別', '班別', '類型', '時數', '說明'],
+    ...rows.map(e => [e.date, e.name, e.group, e.shift, e.kind === 'leave' ? '請假' : '加班', e.hours, e.detail])];
+  download('shift-detail-' + monthKey + '.csv', 'text/csv;charset=utf-8', toCsv(out));
+}
+
 
 /* ===================== 事件 ===================== */
 const on = (id, ev, fn) => $(id).addEventListener(ev, fn);
 const pick = (id, key, fn) => on(id, 'click', e => { const b = e.target.closest('button[data-' + key + ']'); if (b) fn(b.getAttribute('data-' + key)); });
 
 function setView(v) {
-  if (!user || isMember()) return;
+  if (!user) return;
+  if (isMember() && v !== 'schedule' && v !== 'detail') return;
   window.scrollTo(0, 0);
   if (v === view) return;
   view = v;
@@ -3064,6 +3219,15 @@ pick('pplModeSeg', 'pmode', v => { pplMode = v; renderPeople(); });
 on('pplSearch', 'input', e => { pplQuery = e.target.value; renderPeople(); });
 on('btnCsv', 'click', exportPeopleCsv);
 on('btnAdmin', 'click', openAdmin);
+
+// 明細
+on('dtPrevM', 'click', () => moveMonth(-1));
+on('dtNextM', 'click', () => moveMonth(1));
+pick('dtKindSeg', 'dkind', v => { dtKind = v; renderDetail(); });
+pick('dtGrpSeg', 'dgrp', v => { dtGroup = v; renderDetail(); });
+pick('dtShiftSeg', 'dshift', v => { dtShift = v; renderDetail(); });
+on('dtPerson', 'change', e => { dtName = e.target.value; renderDetail(); });
+on('btnDetailCsv', 'click', exportDetailCsv);
 
 // 分享
 on('btnShareCopy', 'click', copyShare);
