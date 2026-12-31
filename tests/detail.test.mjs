@@ -40,6 +40,10 @@ async function dismissHelp(page) {
   if (await help.evaluate(el => el.open).catch(() => false)) {
     await page.locator('#btnHelpOk').click();
   }
+  const cover = page.locator('#coverDlg');
+  if (await cover.evaluate(el => el.open).catch(() => false)) {
+    await page.locator('#btnCloseCover').click();
+  }
 }
 
 async function demoLoginButton(page, label) {
@@ -60,6 +64,9 @@ async function demoLoginName(page, name, pin) {
 }
 
 async function openDetail(page) {
+  await dismissHelp(page);
+  const cover = page.locator('#coverDlg');
+  if (await cover.evaluate(el => el.open).catch(() => false)) await page.locator('#btnCloseCover').click();
   const btn = page.locator('[data-view-btn="detail"]').first();
   await btn.click();
   await page.waitForSelector('#view-detail:not([hidden])');
@@ -104,7 +111,8 @@ await test('admin sees every overtime and leave row for the current month', asyn
     assert(list.some(r => r.group === 'Inform'), 'admin should see Inform');
     assert(list.some(r => r.shift === 'NA' || r.shift === 'NB'), 'admin should see night shift');
     const month = await page.locator('#dtMonthLabel').innerText();
-    assert(/2026/.test(month) && /12/.test(month), 'default month should be current Taipei month, got ' + month);
+    const now = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Taipei', year: 'numeric', month: '2-digit' }).format(new Date());
+    assert(month.includes(now.slice(0, 4)) && month.includes(String(+now.slice(5))), 'default month should be current Taipei month, got ' + month);
   });
 });
 

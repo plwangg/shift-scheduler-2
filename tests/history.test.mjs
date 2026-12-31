@@ -55,6 +55,8 @@ async function snapshotPast(page) {
   await page.waitForSelector('#todayDlg[open]');
   const todayDlg = await page.locator('#tvBody').innerText();
   await page.locator('#btnCloseToday').click();
+  await page.locator('[data-view-btn="schedule"]').first().click();
+  await page.locator('#btnPrevM').click();
   await page.locator('[data-view-btn="people"]').first().click();
   await page.waitForSelector('#view-people:not([hidden])');
   const stats = await page.locator('#pplBody').innerText();
@@ -173,6 +175,7 @@ await test('roster changes leave today and past byte-identical', async () => {
     const before = await snapshotPast(page);
     await page.locator('[data-view-btn="schedule"]').first().click();
     await page.locator('#btnNextM').click();
+    await page.locator('#btnNextM').click();
     const futureBefore = await page.locator('#calGrid').innerText();
 
     await applyAdmin(page, 'add', { name: '測試新人', group: 'Recipe', shift: 'DA', from: future });
@@ -184,8 +187,8 @@ await test('roster changes leave today and past byte-identical', async () => {
     const after = await snapshotPast(page);
     assert(after === before, 'today/past output changed');
     await page.locator('[data-view-btn="schedule"]').first().click();
-    const label = await page.locator('#monthLabel, .m-label').first().innerText();
-    if (!/1|01/.test(label)) await page.locator('#btnNextM').click();
+    await page.locator('#btnNextM').click();
+    await page.locator('#btnNextM').click();
     const futureAfter = await page.locator('#calGrid').innerText();
     assert(futureAfter !== futureBefore, 'future calendar did not change');
   });

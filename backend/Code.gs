@@ -1185,7 +1185,6 @@ function syncTodayRoster_(st) {
   if (!st.rosterHistory || !st.rosterHistory.length) return;
   var today = today_(), v = versionOn_(st, today);
   var nextRoster = cloneRoster_(v.roster), nextAnchor = v.anchor;
-  // 生效日到達時，把帳號與組長從舊 id 遷到新 id
   if (st.auth) {
     Object.keys(st.auth).forEach(function (id) {
       if (id === 'admin') return;
@@ -1195,15 +1194,49 @@ function syncTodayRoster_(st) {
       if (!place) return;
       var nid = accountId_(place.group, place.shift, place.name);
       if (nid !== id && !st.auth[nid]) { st.auth[nid] = st.auth[id]; delete st.auth[id]; st.dirty = true; }
-      if (st.leaders && st.leaders[p.shift] === id) { st.leaders[p.shift] = ''; st.dirty = true; }
-      if (st.leaders && !st.leaders[place.shift]) { st.leaders[place.shift] = nid; st.dirty = true; }
     });
   }
+  if (st.leaders) syncLeaders_(st, nextRoster, today);
   if (!sameVal_(st.roster, nextRoster) || st.anchor !== nextAnchor) {
     st.roster = nextRoster;
     st.anchor = nextAnchor;
     st.dirty = true;
   }
+}
+
+// 組長跟著人走：先留下仍在原班的組長，再把已移動的原組長放到新班。一般組員不會因此變成組長。
+function syncLeaders_(st, roster, today) {
+  var kept = { DA: '', DB: '', NA: '', NB: '' }, movers = [];
+  SHIFTS.forEach(function (s) {
+    var id = st.leaders[s];
+    if (!id) return;
+    var p = parseId_(id);
+    if (p.shift === s && roster[p.group] && (roster[p.group][s] || []).indexOf(p.name) >= 0) kept[s] = id;
+    else movers.push({ name: p.name, from: s });
+  });
+  var conflicts = [];
+  movers.forEach(function (m) {
+    var place = findPlace_(roster, m.name);
+    if (!place) return;
+    var nid = accountId_(place.group, place.shift, place.name);
+    if (kept[place.shift] && kept[place.shift] !== nid) {
+      conflicts.push({ shift: place.shift, kept: kept[place.shift], moved: nid, name: m.name });
+      return;
+    }
+    kept[place.shift] = nid;
+  });
+  if (!sameVal_(st.leaders, kept)) { st.leaders = kept; st.dirty = true; }
+  var prev = JSON.stringify(st.leaderConflicts || []);
+  if (JSON.stringify(conflicts) !== prev) { st.leaderConflicts = conflicts; st.dirty = true; }
+  conflicts.forEach(function (c) {
+    var text = '組長衝突：' + c.name + ' 調至 ' + c.shift + '，該班已有組長，未覆蓋';
+    if (!(st.log || []).some(function (row) { return row.text === text && row.date === today; })) {
+      st.log = st.log || [];
+      st.log.push({ at: nowStamp_(), by: '系統', date: today, group: '', shift: c.shift, text: text });
+      st.log = st.log.slice(-LOG_KEEP);
+      st.dirty = true;
+    }
+  });
 }
 
 function futureFrom_(v) {
@@ -1470,7 +1503,7 @@ function v2Data_(st, user) {
   }
   var r = { ok: true, user: user, version: st.version, data: data };
   if (admin) {
-    r.admin = { leaders: st.leaders, invite: st.invite, pins: Object.keys(st.auth).filter(function (id) { return st.auth[id].hash; }) };
+    r.admin = { leaders: st.leaders, invite: st.invite, pins: Object.keys(st.auth).filter(function (id) { return st.auth[id].hash; }), leaderConflicts: st.leaderConflicts || [] };
   }
   return r;
 }

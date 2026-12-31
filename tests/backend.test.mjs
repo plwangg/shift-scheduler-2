@@ -211,6 +211,122 @@ await test('Taipei midnight and month boundary keep today frozen', async () => {
   assert(/不可修改/.test((pastEdit.conflicts || []).join(' ')), 'Dec 31 became editable after month rollover');
 });
 
+function setLeaders(ctx, leaders) {
+  const st = ctx.v2Load_(ctx.SpreadsheetApp.openById());
+  st.leaders = { DA: '', DB: '', NA: '', NB: '', ...leaders };
+  for (const id of Object.values(st.leaders)) {
+    if (id) st.auth[id] = st.auth[id] || { salt: 's', hash: 'h', fails: 0, until: 0, sessions: [] };
+  }
+  ctx.v2Save_(ctx.SpreadsheetApp.openById(), st);
+}
+
+function ensureAuth(ctx, id) {
+  const st = ctx.v2Load_(ctx.SpreadsheetApp.openById());
+  st.auth[id] = st.auth[id] || { salt: 's', hash: 'h', fails: 0, until: 0, sessions: [] };
+  ctx.v2Save_(ctx.SpreadsheetApp.openById(), st);
+}
+
+function leadersOf(ctx) {
+  return ctx.v2Load_(ctx.SpreadsheetApp.openById()).leaders;
+}
+
+await test('member moved to a leaderless shift does not become leader', async () => {
+  const start = Date.UTC(2026, 11, 31, 4, 0, 0);
+  const ctx = await loadBackend(start);
+  seedState(ctx, '2026-12-31');
+  setLeaders(ctx, { DA: 'Recipe|DA|陳怡君' });
+  ensureAuth(ctx, 'Recipe|DA|張家豪');
+  const token = session(ctx, 'admin');
+  const moved = ctx.v2_(ctx.SpreadsheetApp.openById(), {
+    action: 'v2.admin', token, cmd: 'move',
+    value: { id: 'Recipe|DA|張家豪', group: 'Recipe', shift: 'DB', from: '2027-01-01', records: 'keep' }
+  });
+  assert(moved.ok, moved.message);
+  assert(leadersOf(ctx).DA === 'Recipe|DA|陳怡君', 'leader changed before effective date');
+  assert(leadersOf(ctx).DB === '', 'empty shift gained a leader before effective date');
+  ctx.clock.now = Date.UTC(2027, 0, 1, 4, 0, 0);
+  ctx.v2_(ctx.SpreadsheetApp.openById(), { action: 'v2.pull', token });
+  const leaders = leadersOf(ctx);
+  assert(leaders.DB === '', 'member became leader: ' + leaders.DB);
+  assert(leaders.DA === 'Recipe|DA|陳怡君', 'unrelated leader changed');
+});
+
+await test('leader keeps the role on the new shift and old shift is cleared', async () => {
+  const ctx = await loadBackend(Date.UTC(2026, 11, 31, 4, 0, 0));
+  seedState(ctx, '2026-12-31');
+  setLeaders(ctx, { DA: 'Recipe|DA|陳怡君' });
+  const token = session(ctx, 'admin');
+  const moved = ctx.v2_(ctx.SpreadsheetApp.openById(), {
+    action: 'v2.admin', token, cmd: 'move',
+    value: { id: 'Recipe|DA|陳怡君', group: 'Recipe', shift: 'DB', from: '2027-01-01', records: 'keep' }
+  });
+  assert(moved.ok, moved.message);
+  assert(leadersOf(ctx).DA === 'Recipe|DA|陳怡君', 'leader moved before effective date');
+  ctx.clock.now = Date.UTC(2027, 0, 1, 4, 0, 0);
+  ctx.v2_(ctx.SpreadsheetApp.openById(), { action: 'v2.pull', token });
+  const leaders = leadersOf(ctx);
+  assert(leaders.DA === '', 'old shift leader was not cleared');
+  assert(leaders.DB === 'Recipe|DB|陳怡君', 'leader did not follow the person: ' + leaders.DB);
+});
+
+await test('leader moved onto an occupied shift does not replace the existing leader', async () => {
+  const ctx = await loadBackend(Date.UTC(2026, 11, 31, 4, 0, 0));
+  seedState(ctx, '2026-12-31');
+  setLeaders(ctx, { DA: 'Recipe|DA|陳怡君', DB: 'Recipe|DB|李冠宇' });
+  const token = session(ctx, 'admin');
+  const moved = ctx.v2_(ctx.SpreadsheetApp.openById(), {
+    action: 'v2.admin', token, cmd: 'move',
+    value: { id: 'Recipe|DA|陳怡君', group: 'Recipe', shift: 'DB', from: '2027-01-01', records: 'keep' }
+  });
+  assert(moved.ok, moved.message);
+  ctx.clock.now = Date.UTC(2027, 0, 1, 4, 0, 0);
+  const pulled = ctx.v2_(ctx.SpreadsheetApp.openById(), { action: 'v2.pull', token });
+  const leaders = leadersOf(ctx);
+  assert(leaders.DB === 'Recipe|DB|李冠宇', 'existing leader was overwritten: ' + leaders.DB);
+  assert(leaders.DA === '', 'old shift should be cleared');
+  const note = JSON.stringify(pulled.admin || {}) + JSON.stringify(ctx.v2Load_(ctx.SpreadsheetApp.openById()).log || []) + JSON.stringify(ctx.v2Load_(ctx.SpreadsheetApp.openById()).leaderConflicts || []);
+  assert(/組長/.test(note) && /衝突|已有/.test(note), 'conflict was not reported: ' + note);
+});
+
+await test('day-night swap keeps the same leaders on the swapped shifts', async () => {
+  const ctx = await loadBackend(Date.UTC(2026, 11, 31, 4, 0, 0));
+  seedState(ctx, '2026-12-31');
+  setLeaders(ctx, { DA: 'Recipe|DA|陳怡君', NA: 'Recipe|NA|蔡承恩', DB: 'Recipe|DB|李冠宇', NB: 'Recipe|NB|楊宗翰' });
+  const token = session(ctx, 'admin');
+  const swapped = ctx.v2_(ctx.SpreadsheetApp.openById(), {
+    action: 'v2.admin', token, cmd: 'dnSwap',
+    value: { group: 'Recipe', from: '2027-01-01', records: 'keep' }
+  });
+  assert(swapped.ok, swapped.message);
+  const before = leadersOf(ctx);
+  assert(before.DA === 'Recipe|DA|陳怡君' && before.NA === 'Recipe|NA|蔡承恩', 'leaders changed before effective date');
+  ctx.clock.now = Date.UTC(2027, 0, 1, 4, 0, 0);
+  ctx.v2_(ctx.SpreadsheetApp.openById(), { action: 'v2.pull', token });
+  const leaders = leadersOf(ctx);
+  assert(leaders.NA === 'Recipe|NA|陳怡君', 'DA leader lost or changed: ' + leaders.NA);
+  assert(leaders.DA === 'Recipe|DA|蔡承恩', 'NA leader lost or changed: ' + leaders.DA);
+  assert(leaders.NB === 'Recipe|NB|李冠宇', 'DB leader lost or changed: ' + leaders.NB);
+  assert(leaders.DB === 'Recipe|DB|楊宗翰', 'NB leader lost or changed: ' + leaders.DB);
+});
+
+await test('v1 move without from still follows leader rules on the effective day', async () => {
+  const ctx = await loadBackend(Date.UTC(2026, 11, 31, 4, 0, 0));
+  seedState(ctx, '2026-12-31');
+  setLeaders(ctx, { DA: 'Recipe|DA|陳怡君' });
+  ensureAuth(ctx, 'Recipe|DA|張家豪');
+  const token = session(ctx, 'admin');
+  const moved = ctx.v2_(ctx.SpreadsheetApp.openById(), {
+    action: 'v2.admin', token, cmd: 'move',
+    value: { id: 'Recipe|DA|張家豪', group: 'Inform', shift: 'NA', records: 'keep' }
+  });
+  assert(moved.ok, moved.message);
+  assert(leadersOf(ctx).NA === '', 'v1 path changed leaders before tomorrow');
+  ctx.clock.now = Date.UTC(2027, 0, 1, 4, 0, 0);
+  ctx.v2_(ctx.SpreadsheetApp.openById(), { action: 'v2.pull', token });
+  assert(leadersOf(ctx).NA === '', 'v1 path made a member into a leader');
+  assert(leadersOf(ctx).DA === 'Recipe|DA|陳怡君', 'v1 path cleared an unrelated leader');
+});
+
 await test('future roster change does not alter today roster field', async () => {
   const today = taipeiToday();
   const ctx = await loadBackend(Date.now());

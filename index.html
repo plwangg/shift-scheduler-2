@@ -973,27 +973,33 @@ function buildSeedState() {
     }
   });
   const mk = taipeiMonthKey();
-  const months = {};
-  months[mk] = {
-    Recipe: {
-      '16': { leave: { DA: ['陳怡君', '張家豪'] }, ot: { DB: [] } },
-      '19': { leave: { DB: ['李冠宇', '劉雅雯'] }, ot: { DA: [] } },
-      '20': { leave: { DA: ['張家豪'] }, ot: { DB: ['李冠宇'] }, cover: { DB: { '李冠宇': '張家豪' } } },
-      '21': { leave: { DA: ['林柏翰'] }, ot: { DB: [] } },
-      '22': { leave: { DB: ['吳佩珊', '劉雅雯'] }, ot: { DA: ['陳怡君'] } },
-      '17': { leave: { NA: ['鄭詩涵'] }, ot: { NB: ['楊宗翰'] }, cover: { NB: { '楊宗翰': '鄭詩涵' } } },
-      '18': { leave: { DB: ['吳佩珊', '周哲瑋'], NB: ['賴佳穎', '郭明哲'] }, ot: { DA: ['黃郁婷'], NA: ['蔡承恩'] }, cover: { DA: { '黃郁婷': '吳佩珊' } } },
-      '23': { leave: { NB: ['洪婉婷'] }, ot: { DA: ['林柏翰'], NA: [] } }
-    },
-    Inform: {
-      '17': { leave: { DA: ['陳俊宏', '張育誠'] }, ot: { DB: [] } },
-      '18': { leave: { DB: ['劉怡芬', '許雅筑'] }, ot: { DA: ['王志明'] } }
-    },
-    Review: {
-      '16': { leave: { DA: [roster.Review.DA[1], roster.Review.DA[2]] }, ot: { DB: [] } },
-      '19': { leave: { DB: [roster.Review.DB[0], roster.Review.DB[3]] }, ot: { DA: [roster.Review.DA[4]] } }
+  const dutyDay = (shift, n) => {
+    const days = [], anchor = Date.UTC(2026, 11, 16), { y, mo } = parseMonth(mk);
+    for (let d = 1; d <= daysInMonth(mk); d++) {
+      const diff = Math.round((Date.UTC(y, mo - 1, d) - anchor) / DAY_MS);
+      const ab = (((Math.floor(diff / 2) % 2) + 2) % 2) === 0 ? 'A' : 'B';
+      if (shift === shift.charAt(0) + ab) days.push(d);
     }
+    return days[Math.min(n, days.length - 1)];
   };
+  const months = {};
+  const put = (g, d, rec) => {
+    const bag = months[mk][g] || (months[mk][g] = {});
+    bag[d] = rec;
+  };
+  months[mk] = { Recipe: {}, Inform: {}, Review: {} };
+  put('Recipe', dutyDay('DA', 0), { leave: { DA: ['陳怡君', '張家豪'] }, ot: { DB: [] } });
+  put('Recipe', dutyDay('DB', 1), { leave: { DB: ['李冠宇', '劉雅雯'] }, ot: { DA: [] } });
+  put('Recipe', dutyDay('DA', 2), { leave: { DA: ['張家豪'] }, ot: { DB: ['李冠宇'] }, cover: { DB: { '李冠宇': '張家豪' } } });
+  put('Recipe', dutyDay('DA', 3), { leave: { DA: ['林柏翰'] }, ot: { DB: [] } });
+  put('Recipe', dutyDay('DB', 3), { leave: { DB: ['吳佩珊', '劉雅雯'] }, ot: { DA: ['陳怡君'] } });
+  put('Recipe', dutyDay('NA', 0), { leave: { NA: ['鄭詩涵'] }, ot: { NB: ['楊宗翰'] }, cover: { NB: { '楊宗翰': '鄭詩涵' } } });
+  put('Recipe', dutyDay('DB', 0), { leave: { DB: ['吳佩珊', '周哲瑋'], NB: ['賴佳穎', '郭明哲'] }, ot: { DA: ['黃郁婷'], NA: ['蔡承恩'] }, cover: { DA: { '黃郁婷': '吳佩珊' } } });
+  put('Recipe', dutyDay('NB', 1), { leave: { NB: ['洪婉婷'] }, ot: { DA: ['林柏翰'], NA: [] } });
+  put('Inform', dutyDay('DA', 1), { leave: { DA: ['陳俊宏', '張育誠'] }, ot: { DB: [] } });
+  put('Inform', dutyDay('DB', 2), { leave: { DB: ['劉怡芬', '許雅筑'] }, ot: { DA: ['王志明'] } });
+  put('Review', dutyDay('DA', 0), { leave: { DA: [roster.Review.DA[1], roster.Review.DA[2]] }, ot: { DB: [] } });
+  put('Review', dutyDay('DB', 1), { leave: { DB: [roster.Review.DB[0], roster.Review.DB[3]] }, ot: { DA: [roster.Review.DA[4]] } });
   return { anchor: '2026-12-16', baselines: { Recipe: 3, Inform: 6, Review: 20 }, roster, months };
 }
 
