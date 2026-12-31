@@ -1,0 +1,209 @@
+import { createServer } from 'node:http';
+import { readFile } from 'node:fs/promises';
+import { extname, join } from 'node:path';
+import { chromium } from 'playwright';
+
+const root = new URL('..', import.meta.url).pathname;
+
+function assert(cond, msg) {
+  if (!cond) throw new Error(msg);
+}
+
+async function withPage(fn) {
+  const server = createServer(async (req, res) => {
+    const path = req.url.split('?')[0] === '/' ? '/index.html' : req.url.split('?')[0];
+    try {
+      const body = await readFile(join(root, path));
+      res.writeHead(200, { 'content-type': extname(path) === '.html' ? 'text/html; charset=utf-8' : 'application/octet-stream' });
+      res.end(body);
+    } catch {
+      res.writeHead(404);
+      res.end('missing');
+    }
+  });
+  await new Promise(r => server.listen(0, '127.0.0.1', r));
+  const { port } = server.address();
+  const browser = await chromium.launch({ channel: 'chrome', headless: true });
+  const page = await browser.newPage();
+  page.setDefaultTimeout(10000);
+  try { await fn(page, 'http://127.0.0.1:' + port); }
+  finally { await browser.close(); server.close(); }
+}
+
+async function loginAdmin(page, origin) {
+  await page.goto(origin + '/?demo=1');
+  await page.waitForSelector('#authForm');
+  await page.getByRole('button', { name: '管理員' }).click();
+  await page.waitForSelector('body:not(.locked)');
+  const help = page.locator('#helpDlg');
+  if (await help.evaluate(el => el.open).catch(() => false)) await page.locator('#btnHelpOk').click();
+}
+
+async function snapshotPast(page) {
+  await page.locator('[data-view-btn="schedule"]').first().click();
+  const current = await page.evaluate(() => new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Taipei', year: 'numeric', month: '2-digit' }).format(new Date()).replace('/', '-'));
+  for (let i = 0; i < 3; i++) {
+    const label = await page.locator('.m-label').first().innerText();
+    if (label.includes(String(+current.slice(5))) && label.includes(current.slice(0, 4))) break;
+    await page.locator('#btnPrevM').click();
+  }
+  await page.locator('[data-view-btn="overview"]').first().click();
+  await page.waitForSelector('#view-overview:not([hidden])');
+  const now = await page.locator('#ovNow').innerText();
+  const heatToday = await page.locator('#ovHeat tbody tr').evaluateAll(rows => rows.map(r => r.querySelector('button')?.getAttribute('aria-label') || ''));
+  await page.locator('#btnToday').click();
+  await page.waitForSelector('#todayDlg[open]');
+  const todayDlg = await page.locator('#tvBody').innerText();
+  await page.locator('#btnCloseToday').click();
+  await page.locator('[data-view-btn="people"]').first().click();
+  await page.waitForSelector('#view-people:not([hidden])');
+  const stats = await page.locator('#pplBody').innerText();
+  await page.locator('[data-view-btn="detail"]').first().click();
+  await page.waitForSelector('#view-detail:not([hidden])');
+  const detail = await page.locator('#dtBody').innerText();
+  return JSON.stringify({ now, heatToday, todayDlg, stats, detail });
+}
+
+async function applyAdmin(page, cmd, value) {
+  const result = await page.evaluate(({ cmd, value }) => {
+    const st = JSON.parse(localStorage.getItem('shift2.demo.state'));
+    return { st, cmd, value };
+  }, { cmd, value });
+  // Drive the same local admin path the practice UI uses, through the dialog when possible.
+  await page.locator('[data-view-btn="people"]').first().click();
+  if (cmd === 'add') {
+    await page.locator('#btnAdmin').click();
+    await page.locator('#admName').fill(value.name);
+    await page.locator('#admGroup').selectOption(value.group);
+    await page.locator('#admShift').selectOption(value.shift);
+    await page.locator('#admFrom').fill(value.from);
+    await page.locator('#admAddForm button[type=submit]').click();
+    if (await page.locator('#adminDlg').evaluate(el => el.open)) await page.locator('#btnCloseAdmin').click();
+  } else if (cmd === 'dnSwap') {
+    await page.locator('#btnAdmin').click();
+    await page.locator('#admSwapGroup').selectOption(value.group);
+    await page.locator('#admSwapFrom').fill(value.from);
+    await page.locator('#btnDnSwap').click();
+    const conflict = page.locator('#admSwapConflict');
+    if (await conflict.isVisible().catch(() => false)) {
+      await conflict.getByRole('button', { name: '保留原紀錄並套用' }).click();
+    }
+    if (await page.locator('#adminDlg').evaluate(el => el.open)) await page.locator('#btnCloseAdmin').click();
+  } else {
+    await page.evaluate(({ cmd, value }) => {
+      const key = 'shift2.demo.state';
+      const st = JSON.parse(localStorage.getItem(key));
+      // Practice mode stores the normalized state; re-apply through the page by writing history the UI will load.
+      window.__pendingAdmin = { cmd, value, st };
+    }, { cmd, value });
+    if (cmd !== 'settings') await page.locator('#btnAdmin').click();
+    if (cmd === 'remove') {
+      await page.locator('#admFrom').fill(value.from);
+      page.once('dialog', () => {});
+      const row = page.locator('.adm-row[data-id="' + value.id + '"]');
+      await row.getByRole('button', { name: '移除' }).click();
+      const ask = page.locator('#askDlg');
+      if (await ask.evaluate(el => el.open).catch(() => false)) await page.locator('#askOk').click();
+      const conflict = page.locator('#admSwapConflict');
+      if (await conflict.isVisible().catch(() => false)) await conflict.getByRole('button', { name: '保留原紀錄並套用' }).click();
+    } else if (cmd === 'move') {
+      const row = page.locator('.adm-row[data-id="' + value.id + '"]');
+      await row.getByRole('button', { name: '調整' }).click();
+      await page.locator('#admMoveGroup').selectOption(value.group);
+      await page.locator('#admMoveShift').selectOption(value.shift);
+      await page.locator('#admMoveFrom').fill(value.from);
+      await page.locator('#btnMovePerson').click();
+      const conflict = page.locator('#admMoveConflict');
+      if (await conflict.isVisible().catch(() => false)) await conflict.getByRole('button', { name: '保留原紀錄並套用' }).click();
+    } else if (cmd === 'settings') {
+      if (await page.locator('#adminDlg').evaluate(el => el.open).catch(() => false)) await page.locator('#btnCloseAdmin').click();
+      await page.locator('#btnMenu').click();
+      await page.locator('#btnSettings').click();
+      await page.locator('#setAnchor').fill(value.anchor);
+      await page.locator('#setAnchorFrom').fill(value.from);
+      await page.locator('#btnSaveSet').click();
+      const ask = page.locator('#askDlg');
+      if (await ask.evaluate(el => el.open).catch(() => false)) await page.locator('#askOk').click();
+    }
+    if (await page.locator('#adminDlg').evaluate(el => el.open).catch(() => false)) await page.locator('#btnCloseAdmin').click();
+  }
+  void result;
+}
+
+const results = [];
+async function test(name, fn) {
+  try { await fn(); results.push(true); console.log('PASS', name); }
+  catch (err) { results.push(false); console.error('FAIL', name, err && err.message || err); }
+}
+
+await test('old data without history loads unchanged', async () => {
+  await withPage(async (page, origin) => {
+    await loginAdmin(page, origin);
+    const before = await snapshotPast(page);
+    const rosterBefore = await page.evaluate(() => {
+      const raw = JSON.parse(localStorage.getItem('shift2.demo.state'));
+      const roster = raw.roster, anchor = raw.anchor;
+      delete raw.rosterHistory;
+      localStorage.setItem('shift2.demo.state', JSON.stringify(raw));
+      return JSON.stringify({ roster, anchor });
+    });
+    await page.reload();
+    await page.waitForSelector('body:not(.locked), #authForm');
+    if (await page.locator('body.locked').count()) {
+      await page.getByRole('button', { name: '管理員' }).click();
+      await page.waitForSelector('body:not(.locked)');
+    }
+    const rosterAfter = await page.evaluate(() => {
+      const raw = JSON.parse(localStorage.getItem('shift2.demo.state'));
+      return JSON.stringify({ roster: raw.roster, anchor: raw.anchor });
+    });
+    assert(rosterAfter === rosterBefore, 'migrated roster/anchor changed');
+    const after = await snapshotPast(page);
+    assert(after === before, 'migrated views changed');
+  });
+});
+
+await test('roster changes leave today and past byte-identical', async () => {
+  await withPage(async (page, origin) => {
+    await loginAdmin(page, origin);
+    const future = await page.evaluate(() => {
+      const t = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Taipei', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
+      return new Date(Date.parse(t + 'T00:00:00Z') + 2 * 86400000).toISOString().slice(0, 10);
+    });
+    const before = await snapshotPast(page);
+    await page.locator('[data-view-btn="schedule"]').first().click();
+    await page.locator('#btnNextM').click();
+    const futureBefore = await page.locator('#calGrid').innerText();
+
+    await applyAdmin(page, 'add', { name: '測試新人', group: 'Recipe', shift: 'DA', from: future });
+    await applyAdmin(page, 'remove', { id: 'Recipe|DA|張家豪', from: future });
+    await applyAdmin(page, 'move', { id: 'Recipe|DB|李冠宇', group: 'Inform', shift: 'NA', from: future });
+    await applyAdmin(page, 'dnSwap', { group: 'Inform', from: future });
+    await applyAdmin(page, 'settings', { anchor: '2026-12-18', from: future });
+
+    const after = await snapshotPast(page);
+    assert(after === before, 'today/past output changed');
+    await page.locator('[data-view-btn="schedule"]').first().click();
+    const label = await page.locator('#monthLabel, .m-label').first().innerText();
+    if (!/1|01/.test(label)) await page.locator('#btnNextM').click();
+    const futureAfter = await page.locator('#calGrid').innerText();
+    assert(futureAfter !== futureBefore, 'future calendar did not change');
+  });
+});
+
+await test('today records stay read-only in the day sheet', async () => {
+  await withPage(async (page, origin) => {
+    await loginAdmin(page, origin);
+    await page.locator('[data-view-btn="people"]').first().click();
+    await page.locator('#pplBody button', { hasText: '代登記' }).first().click();
+    const today = await page.evaluate(() => +new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Taipei', day: '2-digit' }).format(new Date()));
+    await page.locator('.day[data-day="' + today + '"]').click();
+    await page.waitForSelector('#dayDlg[open]');
+    const enabled = await page.locator('#dayDlg button:not([disabled])').evaluateAll(btns => btns.map(b => b.textContent.trim()).filter(t => /請假|加班|取消|代班/.test(t)));
+    assert(enabled.length === 0, 'today still has edit actions: ' + enabled.join(','));
+  });
+});
+
+const failed = results.filter(x => !x).length;
+console.log((results.length - failed) + '/' + results.length + ' passed');
+if (failed) process.exit(1);

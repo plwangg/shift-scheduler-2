@@ -3,7 +3,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "test": "node tests/detail.test.mjs"
+    "test": "node tests/detail.test.mjs && node tests/history.test.mjs && node tests/backend.test.mjs"
   },
   "devDependencies": {
     "playwright": "^1.49.1"
