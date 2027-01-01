@@ -211,8 +211,8 @@ await test('editing a scheduled move survives rerender and add can be edited in 
     await page.locator('#admEvents').getByRole('button', { name: '修改' }).click();
     await page.locator('#admSearch').fill('家');
     await page.locator('#admSearch').fill('');
-    await page.locator('#admEditShift').selectOption('NA');
-    await page.locator('.adm-event.open, #admEvents').getByRole('button', { name: '套用' }).first().click();
+    await page.locator('#admEventShift').selectOption('NA');
+    await page.locator('#admEvents .adm-event.open').getByRole('button', { name: '套用' }).click();
     await confirmAdminPreview(page);
     const events = await page.evaluate(() => JSON.parse(localStorage.getItem('shift2.demo.state')).rosterEvents || []);
     assert(events.filter(e => e.type === 'move').length === 1, 'rerender created a second move');
@@ -248,7 +248,7 @@ await test('manual tomorrow date is not overwritten by swap suggestion', async (
     await confirmAdminPreview(page);
     await page.locator('#admFrom').fill(dates.tomorrow);
     await page.locator('#admFrom').dispatchEvent('change');
-    await page.locator('[data-swap="Inform"]').click();
+    await page.locator('[data-swap="Recipe"]').click();
     const preview = await page.locator('#admPreview').innerText();
     assert(preview.includes(dates.tomorrow), 'swap overwrote the chosen tomorrow date: ' + preview);
   });

@@ -519,6 +519,7 @@ function seedFutureLeave(ctx, iso, name, shift) {
   if (!st.months[mk]) st.months[mk] = {};
   if (!st.months[mk].Recipe) st.months[mk].Recipe = {};
   st.months[mk].Recipe[d] = { leave: { [shift]: [name] }, ot: {}, cover: {} };
+  delete st.recordBase;
   ctx.v2Save_(ctx.SpreadsheetApp.openById(), st);
 }
 function leaveShift(ctx, iso, name) {
