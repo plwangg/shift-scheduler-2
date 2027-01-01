@@ -222,14 +222,14 @@ await test('all-group swap changes every group and all four shifts', async () =>
   const ctx = await loadBackend(Date.UTC(2026, 11, 31, 4, 0, 0));
   seedState(ctx, '2026-12-31');
   const token = session(ctx, 'admin');
-  assert(admin(ctx, token, 'dnSwap', { from: '2027-01-10' }).ok, 'all-group swap failed');
+  assert(admin(ctx, token, 'dnSwap', { all: true, from: '2027-01-10' }).ok, 'all-group swap failed');
   const roster = ctx.rosterOn_(ctx.v2Load_(ctx.SpreadsheetApp.openById()), '2027-01-10');
   assert(roster.Recipe.NA.includes('張家豪'), 'Recipe DA did not swap');
   assert(roster.Inform.NA.includes('王志明'), 'Inform DA did not swap');
   assert(roster.Review.NA.includes('甲'), 'Review DA did not swap');
   assert(roster.Recipe.DA.includes('蔡承恩'), 'Recipe NA did not swap');
   const ev = (ctx.v2Load_(ctx.SpreadsheetApp.openById()).rosterEvents || []).find(e => e.type === 'swap');
-  assert(ev && !ev.payload.group, 'new swap still stored a single group');
+  assert(ev && ev.payload.all === true, 'new swap was not marked as all-group');
 });
 
 await test('legacy group swap events still apply to that group only', async () => {
@@ -249,7 +249,7 @@ await test('personal move date stays independent of an all-group swap', async ()
   seedState(ctx, '2026-12-31');
   const token = session(ctx, 'admin');
   assert(admin(ctx, token, 'move', { id: 'Recipe|DA|張家豪', group: 'Recipe', shift: 'DB', from: '2027-01-05' }).ok, 'move failed');
-  assert(admin(ctx, token, 'dnSwap', { from: '2027-01-10' }).ok, 'swap failed');
+  assert(admin(ctx, token, 'dnSwap', { all: true, from: '2027-01-10' }).ok, 'swap failed');
   const st = ctx.v2Load_(ctx.SpreadsheetApp.openById());
   assert(placeOf(ctx.rosterOn_(st, '2027-01-05'), '張家豪') === 'Recipe|DB', 'move date was overwritten');
   assert(placeOf(ctx.rosterOn_(st, '2027-01-10'), '張家豪') === 'Recipe|NB', 'swap did not follow the moved person');
@@ -266,12 +266,12 @@ await test('interleaved personal move and all-group swap ignore input order', as
     return ['2027-01-05', '2027-01-10'].map(d => d + placeOf(ctx.rosterOn_(st, d), '張家豪') + placeOf(ctx.rosterOn_(st, d), '王志明')).join('|');
   };
   const a = await run([
-    { cmd: 'dnSwap', value: { from: '2027-01-10' } },
+    { cmd: 'dnSwap', value: { all: true, from: '2027-01-10' } },
     { cmd: 'move', value: { id: 'Recipe|DA|張家豪', group: 'Inform', shift: 'DB', from: '2027-01-05' } }
   ]);
   const b = await run([
     { cmd: 'move', value: { id: 'Recipe|DA|張家豪', group: 'Inform', shift: 'DB', from: '2027-01-05' } },
-    { cmd: 'dnSwap', value: { from: '2027-01-10' } }
+    { cmd: 'dnSwap', value: { all: true, from: '2027-01-10' } }
   ]);
   assert(a === b, 'input order changed roster: ' + a + ' vs ' + b);
 });
@@ -382,7 +382,7 @@ await test('day-night swap keeps the same leaders on the swapped shifts', async 
   const token = session(ctx, 'admin');
   const swapped = ctx.v2_(ctx.SpreadsheetApp.openById(), {
     action: 'v2.admin', token, cmd: 'dnSwap',
-    value: { group: 'Recipe', from: '2027-01-01', records: 'keep' }
+    value: { all: true, from: '2027-01-01', records: 'keep' }
   });
   assert(swapped.ok, swapped.message);
   const before = leadersOf(ctx);
@@ -421,7 +421,7 @@ await test('future roster change does not alter today roster field', async () =>
   const token = session(ctx, 'admin');
   const before = ctx.v2_(ctx.SpreadsheetApp.openById(), { action: 'v2.pull', token });
   const from = addDays(today, 1);
-  const r = ctx.v2_(ctx.SpreadsheetApp.openById(), { action: 'v2.admin', token, cmd: 'dnSwap', value: { group: 'Recipe', from, records: 'keep' } });
+  const r = ctx.v2_(ctx.SpreadsheetApp.openById(), { action: 'v2.admin', token, cmd: 'dnSwap', value: { all: true, from, records: 'keep' } });
   assert(r.ok, r.message);
   assert(JSON.stringify(r.data.roster) === JSON.stringify(before.data.roster), 'today roster field changed');
   assert(r.data.anchor === before.data.anchor, 'today anchor changed');
@@ -451,7 +451,7 @@ await test('swap then earlier move still swaps the moved person', async () => {
   const ctx = await loadBackend(Date.UTC(2026, 11, 31, 4, 0, 0));
   seedState(ctx, '2026-12-31');
   const token = session(ctx, 'admin');
-  assert(admin(ctx, token, 'dnSwap', { group: 'Recipe', from: '2027-01-10', records: 'keep' }).ok, 'swap failed');
+  assert(admin(ctx, token, 'dnSwap', { all: true, from: '2027-01-10', records: 'keep' }).ok, 'swap failed');
   assert(admin(ctx, token, 'move', { id: 'Recipe|DA|張家豪', group: 'Recipe', shift: 'DB', from: '2027-01-05', records: 'keep' }).ok, 'move failed');
   const st = ctx.v2Load_(ctx.SpreadsheetApp.openById());
   assert(placeOf(ctx.rosterOn_(st, '2027-01-05'), '張家豪') === 'Recipe|DB', 'move day place wrong: ' + placeOf(ctx.rosterOn_(st, '2027-01-05'), '張家豪'));
@@ -462,7 +462,7 @@ await test('swap then earlier remove keeps the person off the roster', async () 
   const ctx = await loadBackend(Date.UTC(2026, 11, 31, 4, 0, 0));
   seedState(ctx, '2026-12-31');
   const token = session(ctx, 'admin');
-  assert(admin(ctx, token, 'dnSwap', { group: 'Recipe', from: '2027-01-10', records: 'keep' }).ok, 'swap failed');
+  assert(admin(ctx, token, 'dnSwap', { all: true, from: '2027-01-10', records: 'keep' }).ok, 'swap failed');
   assert(admin(ctx, token, 'remove', { id: 'Recipe|DA|張家豪', from: '2027-01-05', records: 'keep' }).ok, 'remove failed');
   const st = ctx.v2Load_(ctx.SpreadsheetApp.openById());
   assert(placeOf(ctx.rosterOn_(st, '2027-01-05'), '張家豪') === '', 'still present on remove day');
@@ -479,7 +479,7 @@ await test('roster result depends on effective dates not input order', async () 
     return ['2027-01-05', '2027-01-08', '2027-01-10'].map(d => d + '=' + rosterFingerprint(ctx.rosterOn_(st, d))).join(';');
   };
   const a = [
-    { cmd: 'dnSwap', value: { group: 'Recipe', from: '2027-01-10', records: 'keep' } },
+    { cmd: 'dnSwap', value: { all: true, from: '2027-01-10', records: 'keep' } },
     { cmd: 'move', value: { id: 'Recipe|DA|張家豪', group: 'Recipe', shift: 'DB', from: '2027-01-05', records: 'keep' } },
     { cmd: 'add', value: { name: '新人甲', group: 'Inform', shift: 'DA', from: '2027-01-08' } }
   ];
@@ -491,7 +491,7 @@ await test('same-day personal changes apply before day-night swap', async () => 
   const ctx = await loadBackend(Date.UTC(2026, 11, 31, 4, 0, 0));
   seedState(ctx, '2026-12-31');
   const token = session(ctx, 'admin');
-  assert(admin(ctx, token, 'dnSwap', { group: 'Recipe', from: '2027-01-10', records: 'keep' }).ok, 'swap failed');
+  assert(admin(ctx, token, 'dnSwap', { all: true, from: '2027-01-10', records: 'keep' }).ok, 'swap failed');
   assert(admin(ctx, token, 'move', { id: 'Recipe|DA|張家豪', group: 'Recipe', shift: 'DB', from: '2027-01-10', records: 'keep' }).ok, 'move failed');
   const st = ctx.v2Load_(ctx.SpreadsheetApp.openById());
   assert(placeOf(ctx.rosterOn_(st, '2027-01-10'), '張家豪') === 'Recipe|NB', 'same-day move then swap should land on NB, got ' + placeOf(ctx.rosterOn_(st, '2027-01-10'), '張家豪'));
@@ -540,7 +540,7 @@ await test('today and past history stay frozen after later events', async () => 
   const token = session(ctx, 'admin');
   const before = ctx.v2Load_(ctx.SpreadsheetApp.openById());
   const past = JSON.stringify({ roster: before.roster, anchor: before.anchor, months: before.months, history: (before.rosterHistory || []).filter(v => v.from <= '2026-12-31') });
-  assert(admin(ctx, token, 'dnSwap', { group: 'Inform', from: '2027-01-06', records: 'keep' }).ok, 'swap failed');
+  assert(admin(ctx, token, 'dnSwap', { all: true, from: '2027-01-06', records: 'keep' }).ok, 'swap failed');
   assert(admin(ctx, token, 'remove', { id: 'Recipe|DB|李冠宇', from: '2027-01-04', records: 'keep' }).ok, 'remove failed');
   const after = ctx.v2Load_(ctx.SpreadsheetApp.openById());
   const now = JSON.stringify({ roster: after.roster, anchor: after.anchor, months: after.months, history: (after.rosterHistory || []).filter(v => v.from <= '2026-12-31') });
@@ -658,7 +658,7 @@ await test('moved records follow roster regardless of input order', async () => 
     const st = ctx.v2Load_(ctx.SpreadsheetApp.openById());
     return placeOf(ctx.rosterOn_(st, '2027-01-12'), '張家豪') + '/' + leaveShift(ctx, '2027-01-12', '張家豪');
   };
-  const swap = { cmd: 'dnSwap', value: { group: 'Recipe', from: '2027-01-05', records: 'move' } };
+  const swap = { cmd: 'dnSwap', value: { all: true, from: '2027-01-05', records: 'move' } };
   const move = { cmd: 'move', value: { id: 'Recipe|DA|張家豪', group: 'Recipe', shift: 'DB', from: '2027-01-10', records: 'move' } };
   const a = await run([swap, move]);
   const b = await run([move, swap]);
@@ -672,7 +672,7 @@ await test('cancel earlier move rebuilds later swapped records', async () => {
   seedFutureLeave(ctx, '2027-01-12', '張家豪', 'DA');
   const token = session(ctx, 'admin');
   assert(admin(ctx, token, 'move', { id: 'Recipe|DA|張家豪', group: 'Recipe', shift: 'DB', from: '2027-01-05', records: 'move' }).ok, 'move failed');
-  assert(admin(ctx, token, 'dnSwap', { group: 'Recipe', from: '2027-01-10', records: 'move' }).ok, 'swap failed');
+  assert(admin(ctx, token, 'dnSwap', { all: true, from: '2027-01-10', records: 'move' }).ok, 'swap failed');
   const ev = (ctx.v2Load_(ctx.SpreadsheetApp.openById()).rosterEvents || []).find(e => e.type === 'move');
   assert(admin(ctx, token, 'cancelEvent', { id: ev.id }).ok, 'cancel failed');
   const st = ctx.v2Load_(ctx.SpreadsheetApp.openById());
@@ -834,7 +834,7 @@ await test('record conflict on date change restores the original event', async (
 
 await test('all input orders of record-moving events produce the same roster and leave', async () => {
   const steps = [
-    { cmd: 'dnSwap', value: { group: 'Recipe', from: '2027-01-05', records: 'move' } },
+    { cmd: 'dnSwap', value: { all: true, from: '2027-01-05', records: 'move' } },
     { cmd: 'move', value: { id: 'Recipe|DA|張家豪', group: 'Recipe', shift: 'DB', from: '2027-01-10', records: 'move' } },
     { cmd: 'add', value: { name: '新人丁', group: 'Inform', shift: 'NA', from: '2027-01-08' } },
     { cmd: 'move', value: { id: 'Recipe|DB|李冠宇', group: 'Inform', shift: 'DB', from: '2027-01-12', records: 'keep' } }
@@ -895,7 +895,7 @@ await test('day-night swap clears the whole group from the effective date', asyn
   st.months['2027-01'].Inform = { '10': { leave: { DA: ['王志明'] }, ot: {}, cover: {} } };
   ctx.v2Save_(ctx.SpreadsheetApp.openById(), st);
   const token = session(ctx, 'admin');
-  assert(admin(ctx, token, 'dnSwap', { group: 'Recipe', from: '2027-01-10' }).ok, 'swap failed');
+  assert(admin(ctx, token, 'dnSwap', { all: true, from: '2027-01-10' }).ok, 'swap failed');
   assert(!leaveOn(ctx, '2027-01-10', '張家豪'), 'swapped person leave remained');
   assert(!leaveOn(ctx, '2027-01-10', '蔡承恩'), 'other swapped person leave remained');
   const inform = dayRec(ctx, '2027-01-10', 'Inform');
@@ -970,7 +970,7 @@ await test('canceling a swap does not drop a later winning draw slot', async () 
   const ctx = await loadBackend(Date.UTC(2026, 11, 31, 4, 0, 0));
   seedState(ctx, '2026-12-31');
   const token = session(ctx, 'admin');
-  assert(admin(ctx, token, 'dnSwap', { group: 'Recipe', from: '2027-01-09' }).ok, 'swap failed');
+  assert(admin(ctx, token, 'dnSwap', { all: true, from: '2027-01-09' }).ok, 'swap failed');
   const place = ctx.rosterOn_(ctx.v2Load_(ctx.SpreadsheetApp.openById()), '2027-01-11');
   const shift = ['DA', 'DB', 'NA', 'NB'].find(s => (place.Recipe[s] || []).includes('張家豪'));
   seedDraw(ctx, '2027-01-11', '張家豪', shift);
@@ -1115,7 +1115,7 @@ await test('leader still follows the person after event rebuild', async () => {
   seedState(ctx, '2026-12-31');
   setLeaders(ctx, { DA: 'Recipe|DA|陳怡君' });
   const token = session(ctx, 'admin');
-  assert(admin(ctx, token, 'dnSwap', { group: 'Recipe', from: '2027-01-10', records: 'keep' }).ok, 'swap failed');
+  assert(admin(ctx, token, 'dnSwap', { all: true, from: '2027-01-10', records: 'keep' }).ok, 'swap failed');
   assert(admin(ctx, token, 'move', { id: 'Recipe|DA|陳怡君', group: 'Recipe', shift: 'DB', from: '2027-01-05', records: 'keep' }).ok, 'move failed');
   ctx.clock.now = Date.UTC(2027, 0, 5, 4, 0, 0);
   ctx.v2_(ctx.SpreadsheetApp.openById(), { action: 'v2.pull', token });

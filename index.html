@@ -781,7 +781,7 @@ button.tv-name:hover{border-color:var(--ink)}
       <div class="adm-swap">
         <label class="field-lbl" for="admSwapFrom">切換日</label>
         <input type="date" id="admSwapFrom" aria-label="全體日夜切換日">
-        <button type="button" class="primary" id="admSwapAll">全體日夜切換</button>
+        <button type="button" class="btn primary" id="admSwapAll">全體日夜切換</button>
       </div>
     </section>
     <section class="adm-only" id="admLeaderNote" hidden></section>
@@ -1069,7 +1069,7 @@ function removeName(roster, name) {
   for (const g of GROUPS) for (const s of SHIFTS) roster[g][s] = roster[g][s].filter(n => n.toLowerCase() !== key);
 }
 function applySwap(roster, g) {
-  for (const grp of (g ? [g] : GROUPS)) {
+  for (const grp of ((!g || g === '全體') ? GROUPS : [g])) {
     if (!GROUPS.includes(grp)) continue;
     const next = { DA: [], DB: [], NA: [], NB: [] };
     for (const s of SHIFTS) for (const n of roster[grp][s] || []) next[DN_SWAP[s]].push(n);
@@ -1146,9 +1146,28 @@ function ensureHistory(st) {
 function commitEvents(st) { rebuildFutureHistory(st); syncTodayRoster(st); }
 function groupNames(roster, group) { return SHIFTS.flatMap(s => (roster[group] && roster[group][s]) || []); }
 function swapNames(st, from, payload) {
-  const roster = rosterOn(from, st);
-  if (payload && payload.group) return groupNames(roster, payload.group);
-  return GROUPS.flatMap(g => groupNames(roster, g));
+  if (payload && payload.group && payload.group !== '全體' && !payload.all) return groupNames(rosterOn(from, st), payload.group);
+  return swapAffectedNames(st, from, '');
+}
+function swapAffectedNames(st, from, until) {
+  const want = new Map();
+  const add = n => { if (n) want.set(String(n).toLowerCase(), n); };
+  const addRoster = iso => { const roster = rosterOn(iso, st); for (const g of GROUPS) for (const n of groupNames(roster, g)) add(n); };
+  addRoster(from);
+  for (const v of st.rosterHistory || []) if (v.from >= from && (!until || v.from < until)) addRoster(v.from);
+  for (const mk of Object.keys(st.months || {})) for (const g of GROUPS) for (const d of Object.keys(st.months[mk][g] || {})) {
+    const iso = dateOf(mk, d), rec = st.months[mk][g][d];
+    if (iso < from || (until && iso >= until) || !rec) continue;
+    addRoster(iso);
+    for (const s of SHIFTS) {
+      for (const n of (rec.leave && rec.leave[s]) || []) add(n);
+      for (const n of (rec.ot && rec.ot[s]) || []) add(n);
+      if (rec.cover && rec.cover[s]) for (const otName of Object.keys(rec.cover[s])) { add(otName); add(rec.cover[s][otName]); }
+      const dr = rec.draw && rec.draw[s];
+      if (dr) for (const k of ['order', 'win', 'first']) for (const n of dr[k] || []) add(n);
+    }
+  }
+  return [...want.values()];
 }
 function clearPeopleRecords(st, from, names, until) {
   const want = new Set((names || []).map(n => String(n).toLowerCase()));
@@ -1877,10 +1896,10 @@ function applyLocalAdmin(st, cmd, v) {
     if (mvPlan) clearPeopleRecords(st, mvPlan.from, mvPlan.names);
   } else if (cmd === 'dnSwap') {
     const f = futureFromLocal(v); if (f.err) return f.err;
-    const swPlan = clearPlan(st, 'dnSwap', { from: f.from });
-    st.rosterEvents.push(makeEvent(st, f.from, 'swap', { all: true }));
+    if (v.group || v.all !== true) return fail('請重新整理頁面後改用全體日夜切換');
+    st.rosterEvents.push(makeEvent(st, f.from, 'swap', { all: true, group: '全體' }));
     commitEvents(st);
-    if (swPlan) clearPeopleRecords(st, swPlan.from, swPlan.names);
+    clearPeopleRecords(st, f.from, swapAffectedNames(st, f.from, ''));
   } else if (cmd === 'updateEvent' || cmd === 'cancelEvent') {
     const ev = (st.rosterEvents || []).find(e => e.id === v.id);
     if (!ev) return fail('找不到這筆異動');
@@ -1998,10 +2017,10 @@ function showPreview(draft) {
       ...SHIFTS.map(s => el('div', { class: 'hint', text: s + '　' + ((roster[g][s] || []).join('、') || '（無人）') }))
     ]))),
     draft.cmd === 'cancelEvent' ? el('p', { class: 'hint', text: '取消異動不會恢復已經清空的請假、加班或代班。' }) : null,
-    clears && draft.cmd === 'dnSwap' ? el('details', {}, [
+    clears ? el('details', {}, [
       el('summary', { text: '將清空 ' + plan.names.length + ' 人、' + records.length + ' 筆' }),
       records.length ? el('ul', { class: 'conflict-list' }, records.map(c => el('li', { text: '將清空 ' + c.date + '　' + c.name + '　' + c.kind }))) : el('p', { class: 'hint', text: '沒有需要清空的紀錄。' })
-    ]) : clears ? (records.length ? el('ul', { class: 'conflict-list' }, records.map(c => el('li', { text: '將清空 ' + c.date + '　' + c.name + '　' + c.kind }))) : el('p', { class: 'hint', text: '沒有需要清空的請假或加班。' })) : null,
+    ]) : null,
     clears ? el('p', { class: 'hint', text: '清空後須由本人依新班別重新登記，之後取消也不會恢復。' }) : null,
     el('p', { class: 'hint', text: '組長：' + SHIFTS.map(s => s + ' ' + (leaders.leaders[s] ? parseId(leaders.leaders[s]).name : '未指派')).join('　') }),
     ...(leaders.conflicts.length ? [el('p', { class: 'hint', text: '組長衝突：' + leaders.conflicts.map(c => c.name + ' 調至 ' + c.shift + '，該班已有組長').join('；') })] : [])
@@ -2021,7 +2040,11 @@ function openAdmin() {
   $('admSearch').value = '';
   if (isAdmin()) $('admInvite').value = adminInfo.invite;
   const min = tomorrowIso();
-  for (const id of ['admSwapFrom', 'admAddFrom']) { $(id).min = min; if (!$(id).value || $(id).value < min) $(id).value = min; }
+  for (const id of ['admSwapFrom', 'admAddFrom']) $(id).min = min;
+  if (!$('admAddFrom').value || $('admAddFrom').value < min) $('admAddFrom').value = min;
+  delete $('admSwapFrom').dataset.touched;
+  const sug = suggestedSwapFrom();
+  $('admSwapFrom').value = sug && sug >= min ? sug : min;
   admOpenId = ''; admDraft = null; admEditEvent = '';
   $('admPreview').hidden = true;
   renderAdmin();
@@ -2048,7 +2071,7 @@ function renderAdmin() {
           const next = e.currentTarget.parentElement.querySelector('.adm-event-from').value;
           showPreview({ cmd: 'updateEvent', value: { id: ev.id, from: next }, event: ev, title: '改日期：' + eventLabel(ev), done: '已更新異動日期', name: ev.payload && ev.payload.name });
         } }),
-        ev.type === 'move' || ev.type === 'add' || ev.type === 'swap' || ev.type === 'anchor' ? el('button', { type: 'button', text: '修改', onclick: () => editScheduledEvent(ev) }) : null,
+        ev.type === 'move' || ev.type === 'add' || ev.type === 'anchor' ? el('button', { type: 'button', text: '修改', onclick: () => editScheduledEvent(ev) }) : null,
         el('button', { type: 'button', class: 'danger', text: '取消', onclick: () => showPreview({ cmd: 'cancelEvent', value: { id: ev.id, from: ev.from }, event: ev, title: '取消：' + eventLabel(ev), done: '已取消異動', name: ev.payload && ev.payload.name }) }),
         admEditEvent === ev.id && (ev.type === 'move' || ev.type === 'add') ? el('div', { class: 'adm-edit' }, [
           el('label', {}, [el('span', { class: 'field-lbl', text: '組別' }), el('select', { id: 'admEventGroup' }, GROUPS.map(x => el('option', { value: x, text: x })))]),
@@ -2098,15 +2121,16 @@ function renderAdmin() {
             open && isAdmin() ? el('div', { class: 'adm-edit' }, [
               el('label', {}, [el('span', { class: 'field-lbl', text: '組別' }), el('select', { id: 'admEditGroup' }, GROUPS.map(x => el('option', { value: x, text: x })))]),
               el('label', {}, [el('span', { class: 'field-lbl', text: '班別' }), el('select', { id: 'admEditShift' }, SHIFTS.map(x => el('option', { value: x, text: x })))]),
-              el('label', {}, [el('span', { class: 'field-lbl', text: '生效日' }), el('input', { type: 'date', id: 'admEditFrom', min: tomorrowIso(), value: tomorrowIso() })]),
+              el('label', {}, [el('span', { class: 'field-lbl', text: '調動生效日' }), el('input', { type: 'date', id: 'admMoveFrom', min: tomorrowIso(), value: tomorrowIso() })]),
               el('button', { type: 'button', class: 'primary', text: '套用', onclick: () => {
                 const group = $('admEditGroup').value, shift = $('admEditShift').value;
                 if (group === p.g && shift === p.s) return toast('※ 組別與班別沒有變更');
                 const editing = (state.rosterEvents || []).find(e => e.id === admEditEvent);
                 if (editing) showPreview({ cmd: 'updateEvent', value: { id: editing.id, from: editing.from, group, shift }, event: editing, title: '修改：' + eventLabel(editing), done: '已更新異動', name: p.n });
-                else showPreview({ cmd: 'move', value: { id: p.id, group, shift, from: $('admEditFrom').value }, title: '調整 ' + p.n, done: '已排定調整 ' + p.n, name: p.n });
+                else showPreview({ cmd: 'move', value: { id: p.id, group, shift, from: $('admMoveFrom').value }, title: '調整 ' + p.n, done: '已排定調整 ' + p.n, name: p.n });
               } }),
-              el('button', { type: 'button', class: 'danger', 'data-act': 'remove', text: '移除', onclick: () => showPreview({ cmd: 'remove', value: { id: p.id, from: $('admEditFrom').value }, title: '移除 ' + p.n, done: '已排定移除', name: p.n }) })
+              el('label', {}, [el('span', { class: 'field-lbl', text: '移除生效日' }), el('input', { type: 'date', id: 'admRemoveFrom', min: tomorrowIso(), value: tomorrowIso() })]),
+              el('button', { type: 'button', class: 'danger', 'data-act': 'remove', text: '移除', onclick: () => showPreview({ cmd: 'remove', value: { id: p.id, from: $('admRemoveFrom').value }, title: '移除 ' + p.n, done: '已排定移除', name: p.n }) })
             ]) : null
           ]);
         })
@@ -3832,7 +3856,7 @@ on('authDlg', 'close', () => { if (document.body.classList.contains('locked')) $
 on('pinForm', 'submit', onPinSubmit);
 on('admSearch', 'input', renderAdmin);
 on('admSwapFrom', 'change', () => { $('admSwapFrom').dataset.touched = '1'; });
-on('admSwapAll', 'click', () => showPreview({ cmd: 'dnSwap', value: { from: $('admSwapFrom').value }, title: '全體日夜切換', done: '已排定全體日夜切換' }));
+on('admSwapAll', 'click', () => showPreview({ cmd: 'dnSwap', value: { all: true, from: $('admSwapFrom').value }, title: '全體日夜切換', done: '已排定全體日夜切換' }));
 on('admAddForm', 'submit', e => {
   e.preventDefault();
   const name = cleanName($('admName').value);

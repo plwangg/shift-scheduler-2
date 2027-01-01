@@ -106,7 +106,7 @@ async function applyAdmin(page, cmd, value) {
     if (cmd === 'remove') {
       const row = page.locator('.adm-row[data-id="' + value.id + '"]');
       await row.locator('[data-person]').click();
-      await page.locator('#admEditFrom').fill(value.from);
+      await page.locator('#admRemoveFrom').fill(value.from);
       await page.locator('.adm-row.open').getByRole('button', { name: '移除' }).click();
       await confirmAdminPreview(page);
     } else if (cmd === 'move') {
@@ -114,7 +114,7 @@ async function applyAdmin(page, cmd, value) {
       await row.locator('[data-person]').click();
       await page.locator('#admEditGroup').selectOption(value.group);
       await page.locator('#admEditShift').selectOption(value.shift);
-      await page.locator('#admEditFrom').fill(value.from);
+      await page.locator('#admMoveFrom').fill(value.from);
       await page.locator('.adm-row.open').getByRole('button', { name: '套用' }).click();
       await confirmAdminPreview(page);
     } else if (cmd === 'settings') {
@@ -315,11 +315,13 @@ await test('move preview lists draw slots that will be cleared', async () => {
     await page.locator('#btnAdmin').click();
     const row = page.locator('.adm-row[data-id="Recipe|DA|張家豪"]');
     await row.locator('[data-person]').click();
-    await page.locator('#admEditFrom').fill(future);
+    await page.locator('#admMoveFrom').fill(future);
     await page.locator('#admEditShift').selectOption('DB');
     await page.locator('.adm-row.open').getByRole('button', { name: '套用' }).click();
     const text = await page.locator('#admPreview').innerText();
-    assert(text.includes('抽籤') && text.includes('張家豪'), 'preview did not list the draw slot: ' + text);
+    await page.locator('#admPreview details').evaluate(el => { el.open = true; });
+    const opened = await page.locator('#admPreview').innerText();
+    assert(opened.includes('抽籤') && opened.includes('張家豪'), 'preview did not list the draw slot: ' + opened);
     await page.locator('#admPreview').getByRole('button', { name: '返回' }).click();
   });
 });

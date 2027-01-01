@@ -1316,7 +1316,7 @@ function removeName_(roster, name) {
   });
 }
 function applySwap_(roster, g) {
-  var groups = g ? [g] : GROUPS;
+  var groups = (!g || g === '全體') ? GROUPS : [g];
   groups.forEach(function (grp) {
     if (GROUPS.indexOf(grp) < 0) return;
     var next = { DA: [], DB: [], NA: [], NB: [] };
@@ -1426,10 +1426,30 @@ function groupNames_(roster, group) {
   return names;
 }
 function swapNames_(st, from, payload) {
-  if (payload && payload.group) return groupNames_(rosterOn_(st, from), payload.group);
-  var names = [];
-  GROUPS.forEach(function (g) { names = names.concat(groupNames_(rosterOn_(st, from), g)); });
-  return names;
+  if (payload && payload.group && payload.group !== '全體' && !payload.all) return groupNames_(rosterOn_(st, from), payload.group);
+  return swapAffectedNames_(st, from, '');
+}
+function swapAffectedNames_(st, from, until) {
+  var want = {};
+  function add(n) { if (n) want[norm_(n)] = n; }
+  function addRoster(iso) {
+    var roster = rosterOn_(st, iso);
+    GROUPS.forEach(function (g) { groupNames_(roster, g).forEach(add); });
+  }
+  addRoster(from);
+  (st.rosterHistory || []).forEach(function (v) { if (v.from >= from && (!until || v.from < until)) addRoster(v.from); });
+  eachDayFrom_(st, from, function (mk, g, d, iso, rec) {
+    if (until && iso >= until) return;
+    addRoster(iso);
+    SHIFTS.forEach(function (s) {
+      ((rec.leave && rec.leave[s]) || []).forEach(add);
+      ((rec.ot && rec.ot[s]) || []).forEach(add);
+      if (rec.cover && rec.cover[s]) Object.keys(rec.cover[s]).forEach(function (otName) { add(otName); add(rec.cover[s][otName]); });
+      var dr = rec.draw && rec.draw[s];
+      if (dr) ['order', 'win', 'first'].forEach(function (k) { (dr[k] || []).forEach(add); });
+    });
+  });
+  return Object.keys(want).map(function (k) { return want[k]; });
 }
 function clearPeopleRecords_(st, from, names, until, by) {
   var want = {};
@@ -2004,6 +2024,7 @@ function v2Apply_(st, user, op, notices) {
   var base = op.base || {}, want = { leave: !!op.leave, ot: !!op.ot, cover: String(op.cover || '') };
   var opp = OPP[s], duty = dutyOf_(st, mk, d, s), r = rec_(st, mk, g, d);
   var keep = clone_(r), ver = st.version, keepNotes = st.notes.slice();
+  var beforeDay = JSON.stringify({ leave: r.leave || {}, ot: r.ot || {}, cover: r.cover || {}, draw: r.draw || {} });
   var iso = mk + '-' + pad2_(d), isLocked = locked_(st, iso), drawn = iso <= st.drawnTo;
   if (drawn) {
     SHIFTS.forEach(function (x) { ensureDraw_(st, mk, g, d, x); });
@@ -2103,8 +2124,9 @@ function v2Apply_(st, user, op, notices) {
   if (did.length && (closedDay_(iso) || (isLocked && !self))) {
     var afterHave = { leave: arr_(r.leave, s).indexOf(name) >= 0, ot: arr_(r.ot, s).indexOf(name) >= 0, cover: own_(covers_(r, s), name) || '' };
     var afterText = (afterHave.leave ? '請假' : '未請假') + '、' + (afterHave.ot ? '加班' : '未加班') + '、代班 ' + (afterHave.cover || '無');
+    var afterDay = JSON.stringify({ leave: r.leave || {}, ot: r.ot || {}, cover: r.cover || {}, draw: r.draw || {} });
     st.log = st.log || [];
-    st.log.push({ at: nowStamp_(), by: user.name, date: iso, group: g, shift: s, text: name + ' ' + did.join('、') + '；改前 ' + beforeText + '；改後 ' + afterText });
+    st.log.push({ at: nowStamp_(), by: user.name, date: iso, group: g, shift: s, text: name + ' ' + did.join('、') + '；改前 ' + beforeText + '；改後 ' + afterText + (beforeDay === afterDay ? '' : '；連帶改前 ' + beforeDay + '；連帶改後 ' + afterDay) });
     st.log = st.log.slice(-LOG_KEEP);
   }
   if (changed('ot') && want.ot && !confirmed_(r, s, name)) notices.push(tag + '名額已滿，列為候補');
@@ -2304,12 +2326,13 @@ function v2Admin_(st, user, req) {
     commitEvents_(st);
     clearPeopleRecords_(st, mvFrom.from, [mp.name], '', by);
   } else if (c === 'dnSwap') {
+    if (v.group) return fail_('BAD_REQUEST', '請重新整理頁面後改用全體日夜切換');
+    if (v.all !== true) return fail_('BAD_REQUEST', '請重新整理頁面後改用全體日夜切換');
     var swFrom = futureFrom_(v); if (swFrom.err) return swFrom.err;
-    var swNames = swapNames_(st, swFrom.from, {});
-    var swEv = makeEvent_(st, swFrom.from, 'swap', { all: true }, by);
+    var swEv = makeEvent_(st, swFrom.from, 'swap', { all: true, group: '全體' }, by);
     st.rosterEvents.push(swEv);
     commitEvents_(st);
-    clearPeopleRecords_(st, swFrom.from, swNames, '', by);
+    clearPeopleRecords_(st, swFrom.from, swapAffectedNames_(st, swFrom.from, ''), '', by);
   } else if (c === 'updateEvent' || c === 'cancelEvent') {
     var ev = findEvent_(st, v.id);
     if (!ev) return fail_('NOT_FOUND', '找不到這筆異動');
@@ -2325,8 +2348,7 @@ function v2Admin_(st, user, req) {
       if (nextFrom.from !== ev.from && contentChanged) return fail_('BAD_REQUEST', '一次只能改日期或只能改內容');
       var earlier = nextFrom.from < ev.from;
       var oldFrom = ev.from;
-      var clearNames = ev.type === 'swap' ? swapNames_(st, nextFrom.from, ev.payload)
-        : (ev.type === 'move' || ev.type === 'remove') ? [ev.payload.name] : [];
+      var swapPayload = ev.payload;
       st.rosterEvents = st.rosterEvents.filter(function (e) { return e.id !== ev.id; });
       if (v.group) ev.payload.group = v.group;
       if (v.shift) ev.payload.shift = v.shift;
@@ -2335,6 +2357,8 @@ function v2Admin_(st, user, req) {
       ev.from = nextFrom.from;
       st.rosterEvents.push(ev);
       commitEvents_(st);
+      var clearNames = ev.type === 'swap' ? swapNames_(st, nextFrom.from, swapPayload)
+        : (ev.type === 'move' || ev.type === 'remove') ? [ev.payload.name] : [];
       if (earlier && clearNames.length) clearPeopleRecords_(st, nextFrom.from, clearNames, oldFrom, by);
     }
   } else if (c === 'settings') {
