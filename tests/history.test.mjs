@@ -371,6 +371,80 @@ await test('admin dialog has one all-group swap and no shared effective date', a
   });
 });
 
+await test('move and remove dates sit next to their own buttons', async () => {
+  await withPage(async (page, origin) => {
+    await loginAdmin(page, origin);
+    await page.locator('[data-view-btn="people"]').locator('visible=true').click();
+    await page.locator('#btnAdmin').click();
+    const row = page.locator('.adm-row[data-id="Recipe|DA|張家豪"]');
+    await row.locator('[data-person]').click();
+    assert(await page.locator('#admMoveFrom').count() === 1, 'move date is missing');
+    assert(await page.locator('#admRemoveFrom').count() === 1, 'remove date is missing');
+    assert(await page.locator('#admEditFrom').count() === 0, 'move and remove still share one date');
+    await page.locator('#admMoveFrom').fill(await page.locator('#admMoveFrom').inputValue());
+    await page.locator('#admRemoveFrom').evaluate(el => { el.value = el.min; });
+  });
+});
+
+await test('move preview shows a count before the detail list', async () => {
+  await withPage(async (page, origin) => {
+    await loginAdmin(page, origin);
+    const future = await page.evaluate(() => {
+      const t = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Taipei', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
+      return new Date(Date.parse(t + 'T00:00:00Z') + 5 * 86400000).toISOString().slice(0, 10);
+    });
+    await page.evaluate((iso) => {
+      const st = JSON.parse(localStorage.getItem('shift2.demo.state'));
+      const mk = iso.slice(0, 7), d = String(+iso.slice(8));
+      st.months[mk] = st.months[mk] || {};
+      st.months[mk].Recipe = st.months[mk].Recipe || {};
+      st.months[mk].Recipe[d] = { leave: { DA: ['張家豪'] }, ot: {}, cover: {} };
+      localStorage.setItem('shift2.demo.state', JSON.stringify(st));
+    }, future);
+    await page.reload();
+    await page.waitForSelector('body:not(.locked), #authForm');
+    if (await page.locator('body.locked').count()) await page.getByRole('button', { name: '管理員' }).click();
+    await page.locator('[data-view-btn="people"]').locator('visible=true').click();
+    await page.locator('#btnAdmin').click();
+    const row = page.locator('.adm-row[data-id="Recipe|DA|張家豪"]');
+    await row.locator('[data-person]').click();
+    await page.locator('#admEditShift').selectOption('DB');
+    await page.locator('#admMoveFrom').fill(future);
+    await page.locator('.adm-row.open').getByRole('button', { name: '套用' }).click();
+    const preview = page.locator('#admPreview');
+    await preview.waitFor({ state: 'visible' });
+    const summary = preview.locator('details summary');
+    assert(await summary.count() === 1, 'move preview did not summarize the clear count');
+    assert(/將清空 \d+ 人、\d+ 筆/.test(await summary.innerText()), 'move preview summary text is wrong: ' + await preview.innerText());
+    await preview.getByRole('button', { name: '返回' }).click();
+  });
+});
+
+await test('swap edit button is gone and reopening restores the suggested date', async () => {
+  await withPage(async (page, origin) => {
+    await loginAdmin(page, origin);
+    const dates = await page.evaluate(() => {
+      const t = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Taipei', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
+      const add = n => new Date(Date.parse(t + 'T00:00:00Z') + n * 86400000).toISOString().slice(0, 10);
+      return { swap: add(6), manual: add(9) };
+    });
+    await applyAdmin(page, 'dnSwap', { from: dates.swap });
+    await page.locator('[data-view-btn="people"]').locator('visible=true').click();
+    await page.locator('#btnAdmin').click();
+    const swapRow = page.locator('#admEvents .adm-event', { hasText: '全體日夜切換' });
+    assert(await swapRow.getByRole('button', { name: '修改' }).count() === 0, 'swap still has an empty edit button');
+    assert(await page.locator('#admSwapAll').evaluate(el => el.classList.contains('btn')), 'swap button is missing btn');
+    await page.locator('#admSwapFrom').fill(dates.manual);
+    await page.locator('#admSwapFrom').dispatchEvent('change');
+    await page.locator('#btnCloseAdmin').click();
+    await page.locator('#btnAdmin').click();
+    const shown = await page.locator('#admSwapFrom').inputValue();
+    assert(shown !== dates.manual, 'reopening kept the manual swap date: ' + shown);
+    const hint = await page.locator('#admSwapHint').innerText();
+    assert(hint.includes('建議') && shown === hint.slice(hint.indexOf('建議') + 3).trim(), 'reopened date is not the suggestion: ' + shown + ' / ' + hint);
+  });
+});
+
 await test('admin can edit today records from the day sheet', async () => {
   await withPage(async (page, origin) => {
     await loginAdmin(page, origin);
