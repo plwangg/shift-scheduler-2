@@ -198,6 +198,83 @@ await test('roster changes leave today and past byte-identical', async () => {
   });
 });
 
+await test('editing a scheduled move survives rerender and add can be edited in the list', async () => {
+  await withPage(async (page, origin) => {
+    await loginAdmin(page, origin);
+    const future = await page.evaluate(() => {
+      const t = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Taipei', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
+      return new Date(Date.parse(t + 'T00:00:00Z') + 3 * 86400000).toISOString().slice(0, 10);
+    });
+    await applyAdmin(page, 'move', { id: 'Recipe|DA|張家豪', group: 'Recipe', shift: 'DB', from: future });
+    await page.locator('[data-view-btn="people"]').first().click();
+    await page.locator('#btnAdmin').click();
+    await page.locator('#admEvents').getByRole('button', { name: '修改' }).click();
+    await page.locator('#admSearch').fill('家');
+    await page.locator('#admSearch').fill('');
+    await page.locator('#admEditShift').selectOption('NA');
+    await page.locator('.adm-event.open, #admEvents').getByRole('button', { name: '套用' }).first().click();
+    await confirmAdminPreview(page);
+    const events = await page.evaluate(() => JSON.parse(localStorage.getItem('shift2.demo.state')).rosterEvents || []);
+    assert(events.filter(e => e.type === 'move').length === 1, 'rerender created a second move');
+    assert(events.find(e => e.type === 'move').payload.shift === 'NA', 'edited move did not stick');
+
+    await page.locator('#admName').fill('排程新人');
+    await page.locator('#admAddForm button[type=submit]').click();
+    await confirmAdminPreview(page);
+    assert(await page.locator('#admName').inputValue() === '', 'add did not clear the name field');
+    const addRow = page.locator('#admEvents .adm-event', { hasText: '排程新人' });
+    await addRow.getByRole('button', { name: '修改' }).click();
+    await addRow.locator('select').nth(1).selectOption('NB');
+    await addRow.getByRole('button', { name: '套用' }).click();
+    await confirmAdminPreview(page);
+    const after = await page.evaluate(() => JSON.parse(localStorage.getItem('shift2.demo.state')).rosterEvents || []);
+    assert(after.find(e => e.type === 'add').payload.shift === 'NB', 'scheduled add was not edited');
+  });
+});
+
+await test('manual tomorrow date is not overwritten by swap suggestion', async () => {
+  await withPage(async (page, origin) => {
+    await loginAdmin(page, origin);
+    await page.locator('[data-view-btn="people"]').first().click();
+    await page.locator('#btnAdmin').click();
+    const dates = await page.evaluate(() => {
+      const t = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Taipei', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
+      const add = n => new Date(Date.parse(t + 'T00:00:00Z') + n * 86400000).toISOString().slice(0, 10);
+      return { tomorrow: add(1), later: add(10) };
+    });
+    await page.locator('#admFrom').fill(dates.later);
+    await page.locator('#admFrom').dispatchEvent('change');
+    await page.locator('[data-swap="Recipe"]').click();
+    await confirmAdminPreview(page);
+    await page.locator('#admFrom').fill(dates.tomorrow);
+    await page.locator('#admFrom').dispatchEvent('change');
+    await page.locator('[data-swap="Inform"]').click();
+    const preview = await page.locator('#admPreview').innerText();
+    assert(preview.includes(dates.tomorrow), 'swap overwrote the chosen tomorrow date: ' + preview);
+  });
+});
+
+await test('cancel preview keeps a back button and lists swap records', async () => {
+  await withPage(async (page, origin) => {
+    await loginAdmin(page, origin);
+    const future = await page.evaluate(() => {
+      const t = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Taipei', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
+      return new Date(Date.parse(t + 'T00:00:00Z') + 4 * 86400000).toISOString().slice(0, 10);
+    });
+    await applyAdmin(page, 'dnSwap', { group: 'Recipe', from: future });
+    await page.locator('[data-view-btn="people"]').first().click();
+    await page.locator('#btnAdmin').click();
+    await page.locator('#admEvents').getByRole('button', { name: '取消' }).click();
+    const preview = page.locator('#admPreview');
+    await preview.waitFor({ state: 'visible' });
+    assert(await preview.getByRole('button', { name: '返回' }).isVisible(), 'cancel preview missing back');
+    const text = await preview.innerText();
+    assert(!text.includes('沒有受影響的請假或加班'), 'cancel swap hid affected records: ' + text);
+    assert(/請假|加班/.test(text), 'cancel swap did not list records: ' + text);
+    await preview.getByRole('button', { name: '返回' }).click();
+  });
+});
+
 await test('today records stay read-only in the day sheet', async () => {
   await withPage(async (page, origin) => {
     await loginAdmin(page, origin);
