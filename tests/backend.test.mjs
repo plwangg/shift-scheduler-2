@@ -182,14 +182,16 @@ await test('members cannot edit today records, leaders and admin can within scop
     ops: [{ mk, g: 'Recipe', s: 'DA', name: '張家豪', d, leave: false, ot: false, cover: '', base: { leave: true, ot: false, cover: '' } }]
   });
   assert(/不可修改|只能/.test((denied.conflicts || []).join(' ') + (denied.message || '')), 'member edited today: ' + JSON.stringify(denied));
-  const adminTok = session(ctx, 'admin');
-  const adminEdit = ctx.v2_(ctx.SpreadsheetApp.openById(), {
+  const adminCtx = await loadBackend(Date.now());
+  seedState(adminCtx, today);
+  const adminTok = session(adminCtx, 'admin');
+  const adminEdit = adminCtx.v2_(adminCtx.SpreadsheetApp.openById(), {
     action: 'v2.ops', token: adminTok,
     ops: [{ mk, g: 'Recipe', s: 'DA', name: '張家豪', d, leave: false, ot: false, cover: '', base: { leave: true, ot: false, cover: '' } }]
   });
   assert(!(adminEdit.conflicts || []).length, 'admin could not edit today: ' + JSON.stringify(adminEdit.conflicts));
-  assert(!leaveOn(ctx, today, '張家豪'), 'admin edit did not stick');
-  const log = JSON.stringify(ctx.v2Load_(ctx.SpreadsheetApp.openById()).log || []);
+  assert(!leaveOn(adminCtx, today, '張家豪'), 'admin edit did not stick');
+  const log = JSON.stringify(adminCtx.v2Load_(adminCtx.SpreadsheetApp.openById()).log || []);
   assert(/張家豪/.test(log) && /改前/.test(log) && /改後/.test(log), 'locked edit was not logged: ' + log);
 });
 
@@ -897,7 +899,7 @@ await test('day-night swap clears the whole group from the effective date', asyn
   assert(!leaveOn(ctx, '2027-01-10', '張家豪'), 'swapped person leave remained');
   assert(!leaveOn(ctx, '2027-01-10', '蔡承恩'), 'other swapped person leave remained');
   const inform = dayRec(ctx, '2027-01-10', 'Inform');
-  assert((inform.leave.DA || []).includes('王志明'), 'other group leave was cleared');
+  assert(!(inform.leave.DA || []).includes('王志明'), 'all-group swap left another group uncleared');
 });
 
 await test('cancel does not restore cleared records', async () => {
@@ -917,7 +919,7 @@ await test('later roster events do not change records registered after a clear',
   const token = session(ctx, 'admin');
   assert(admin(ctx, token, 'move', { id: 'Recipe|DA|張家豪', group: 'Recipe', shift: 'DB', from: '2027-01-10' }).ok, 'move failed');
   seedFutureLeave(ctx, '2027-01-12', '張家豪', 'DB');
-  assert(admin(ctx, token, 'dnSwap', { group: 'Inform', from: '2027-01-11' }).ok, 'unrelated swap failed');
+  assert(admin(ctx, token, 'add', { name: '無關新人', group: 'Inform', shift: 'DA', from: '2027-01-11' }).ok, 'unrelated add failed');
   const ev = (ctx.v2Load_(ctx.SpreadsheetApp.openById()).rosterEvents || []).find(e => e.type === 'move');
   assert(admin(ctx, token, 'updateEvent', { id: ev.id, shift: 'NA' }).ok, 'retarget failed');
   assert(leaveOn(ctx, '2027-01-12', '張家豪') === 'DB', 'later event changed a newly registered leave');
@@ -1017,13 +1019,13 @@ await test('updateEvent rejects changing date and content together', async () =>
   seedState(ctx, '2026-12-31');
   seedFutureLeave(ctx, '2027-01-08', '王志明', 'DA');
   const token = session(ctx, 'admin');
-  assert(admin(ctx, token, 'dnSwap', { group: 'Recipe', from: '2027-01-10' }).ok, 'swap failed');
-  const ev = (ctx.v2Load_(ctx.SpreadsheetApp.openById()).rosterEvents || []).find(e => e.type === 'swap');
-  const updated = admin(ctx, token, 'updateEvent', { id: ev.id, from: '2027-01-06', group: 'Inform' });
-  assert(updated.ok === false, 'combined date and group change was accepted');
-  assert(leaveOn(ctx, '2027-01-08', '王志明') === 'DA', 'combined update cleared the wrong group');
+  assert(admin(ctx, token, 'move', { id: 'Recipe|DA|張家豪', group: 'Recipe', shift: 'DB', from: '2027-01-10' }).ok, 'move failed');
+  const ev = (ctx.v2Load_(ctx.SpreadsheetApp.openById()).rosterEvents || []).find(e => e.type === 'move');
+  const updated = admin(ctx, token, 'updateEvent', { id: ev.id, from: '2027-01-06', shift: 'NA' });
+  assert(updated.ok === false, 'combined date and shift change was accepted');
+  assert(leaveOn(ctx, '2027-01-08', '王志明') === 'DA', 'combined update cleared someone else');
   const after = (ctx.v2Load_(ctx.SpreadsheetApp.openById()).rosterEvents || []).find(e => e.id === ev.id);
-  assert(after.from === '2027-01-10' && after.payload.group === 'Recipe', 'combined update changed the event');
+  assert(after.from === '2027-01-10' && after.payload.shift === 'DB', 'combined update changed the event');
 });
 
 await test('v1 clear of a covered leave also logs the unpaired cover', async () => {
