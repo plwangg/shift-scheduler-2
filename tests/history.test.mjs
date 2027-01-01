@@ -360,16 +360,32 @@ await test('moving an add event earlier does not preview a clear', async () => {
   });
 });
 
-await test('today records stay read-only in the day sheet', async () => {
+await test('admin dialog has one all-group swap and no shared effective date', async () => {
   await withPage(async (page, origin) => {
     await loginAdmin(page, origin);
-    await page.locator('[data-view-btn="people"]').first().click();
+    await page.locator('[data-view-btn="people"]').locator('visible=true').click();
+    await page.locator('#btnAdmin').click();
+    assert(await page.locator('#admFrom').count() === 0, 'shared effective date is still present');
+    assert(await page.locator('[data-swap]').count() === 0, 'per-group swap buttons are still present');
+    const swap = page.locator('#admSwapAll');
+    await swap.waitFor({ state: 'visible' });
+    const text = await page.locator('#adminDlg').innerText();
+    assert(text.includes('全體日夜切換'), 'missing all-group swap');
+    assert(text.includes('尚無切換紀錄'), 'missing empty swap history: ' + text);
+    assert(!/建議 20\d\d-/.test(text), 'suggested a swap date without history: ' + text);
+  });
+});
+
+await test('admin can edit today records from the day sheet', async () => {
+  await withPage(async (page, origin) => {
+    await loginAdmin(page, origin);
+    await page.locator('[data-view-btn="people"]').locator('visible=true').click();
     await page.locator('#pplBody button', { hasText: '代登記' }).first().click();
     const today = await page.evaluate(() => +new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Taipei', day: '2-digit' }).format(new Date()));
     await page.locator('.day[data-day="' + today + '"]').click();
     await page.waitForSelector('#dayDlg[open]');
     const enabled = await page.locator('#dayDlg button:not([disabled])').evaluateAll(btns => btns.map(b => b.textContent.trim()).filter(t => /請假|加班|取消|代班/.test(t)));
-    assert(enabled.length === 0, 'today still has edit actions: ' + enabled.join(','));
+    assert(enabled.length > 0, 'admin still cannot edit today');
   });
 });
 

@@ -168,25 +168,110 @@ await test('backend rejects effective dates today or earlier', async () => {
   }
 });
 
-await test('backend rejects today and past record edits for every role', async () => {
+await test('members cannot edit today records, leaders and admin can within scope', async () => {
   const today = taipeiToday();
   const ctx = await loadBackend(Date.now());
   seedState(ctx, today);
+  const st = ctx.v2Load_(ctx.SpreadsheetApp.openById());
+  st.leaders.DA = 'Recipe|DA|陳怡君';
+  ctx.v2Save_(ctx.SpreadsheetApp.openById(), st);
   const mk = today.slice(0, 7), d = +today.slice(8);
-  for (const [id, roleShift] of [['admin', 'DA'], ['Recipe|DA|陳怡君', 'DA'], ['Recipe|DA|張家豪', 'DA']]) {
-    if (id !== 'admin') {
-      const st = ctx.v2Load_(ctx.SpreadsheetApp.openById());
-      if (id.startsWith('Recipe|DA|陳怡君')) st.leaders.DA = id;
-      ctx.v2Save_(ctx.SpreadsheetApp.openById(), st);
-    }
-    const token = session(ctx, id);
-    const r = ctx.v2_(ctx.SpreadsheetApp.openById(), {
-      action: 'v2.ops', token,
-      ops: [{ mk, g: 'Recipe', s: roleShift, name: id === 'admin' ? '張家豪' : id.split('|')[2], d, leave: false, ot: false, cover: '', base: { leave: true, ot: false, cover: '' } }]
-    });
-    const msg = (r.conflicts || []).join(' ') + (r.message || '');
-    assert(/不可修改/.test(msg), id + ' edit was not rejected: ' + JSON.stringify(r));
-  }
+  const member = session(ctx, 'Recipe|DA|張家豪');
+  const denied = ctx.v2_(ctx.SpreadsheetApp.openById(), {
+    action: 'v2.ops', token: member,
+    ops: [{ mk, g: 'Recipe', s: 'DA', name: '張家豪', d, leave: false, ot: false, cover: '', base: { leave: true, ot: false, cover: '' } }]
+  });
+  assert(/不可修改|只能/.test((denied.conflicts || []).join(' ') + (denied.message || '')), 'member edited today: ' + JSON.stringify(denied));
+  const adminTok = session(ctx, 'admin');
+  const adminEdit = ctx.v2_(ctx.SpreadsheetApp.openById(), {
+    action: 'v2.ops', token: adminTok,
+    ops: [{ mk, g: 'Recipe', s: 'DA', name: '張家豪', d, leave: false, ot: false, cover: '', base: { leave: true, ot: false, cover: '' } }]
+  });
+  assert(!(adminEdit.conflicts || []).length, 'admin could not edit today: ' + JSON.stringify(adminEdit.conflicts));
+  assert(!leaveOn(ctx, today, '張家豪'), 'admin edit did not stick');
+  const log = JSON.stringify(ctx.v2Load_(ctx.SpreadsheetApp.openById()).log || []);
+  assert(/張家豪/.test(log) && /改前/.test(log) && /改後/.test(log), 'locked edit was not logged: ' + log);
+});
+
+await test('leader can edit managed shifts today and cannot edit the other pair', async () => {
+  const today = taipeiToday();
+  const ctx = await loadBackend(Date.now());
+  seedState(ctx, today);
+  const st = ctx.v2Load_(ctx.SpreadsheetApp.openById());
+  st.leaders.DA = 'Recipe|DA|陳怡君';
+  st.months[today.slice(0, 7)].Recipe[String(+today.slice(8))].leave.NA = ['蔡承恩'];
+  ctx.v2Save_(ctx.SpreadsheetApp.openById(), st);
+  const token = session(ctx, 'Recipe|DA|陳怡君');
+  const mk = today.slice(0, 7), d = +today.slice(8);
+  const ok = ctx.v2_(ctx.SpreadsheetApp.openById(), {
+    action: 'v2.ops', token,
+    ops: [{ mk, g: 'Recipe', s: 'DA', name: '張家豪', d, leave: false, ot: false, cover: '', base: { leave: true, ot: false, cover: '' } }]
+  });
+  assert(!(ok.conflicts || []).length, 'leader could not edit managed shift: ' + JSON.stringify(ok.conflicts));
+  const denied = ctx.v2_(ctx.SpreadsheetApp.openById(), {
+    action: 'v2.ops', token,
+    ops: [{ mk, g: 'Recipe', s: 'NA', name: '蔡承恩', d, leave: false, ot: false, cover: '', base: { leave: true, ot: false, cover: '' } }]
+  });
+  assert((denied.conflicts || []).length, 'leader edited unmanaged shift');
+  assert(leaveOn(ctx, today, '蔡承恩') === 'NA', 'unmanaged leave was changed');
+});
+
+await test('all-group swap changes every group and all four shifts', async () => {
+  const ctx = await loadBackend(Date.UTC(2026, 11, 31, 4, 0, 0));
+  seedState(ctx, '2026-12-31');
+  const token = session(ctx, 'admin');
+  assert(admin(ctx, token, 'dnSwap', { from: '2027-01-10' }).ok, 'all-group swap failed');
+  const roster = ctx.rosterOn_(ctx.v2Load_(ctx.SpreadsheetApp.openById()), '2027-01-10');
+  assert(roster.Recipe.NA.includes('張家豪'), 'Recipe DA did not swap');
+  assert(roster.Inform.NA.includes('王志明'), 'Inform DA did not swap');
+  assert(roster.Review.NA.includes('甲'), 'Review DA did not swap');
+  assert(roster.Recipe.DA.includes('蔡承恩'), 'Recipe NA did not swap');
+  const ev = (ctx.v2Load_(ctx.SpreadsheetApp.openById()).rosterEvents || []).find(e => e.type === 'swap');
+  assert(ev && !ev.payload.group, 'new swap still stored a single group');
+});
+
+await test('legacy group swap events still apply to that group only', async () => {
+  const ctx = await loadBackend(Date.UTC(2026, 11, 31, 4, 0, 0));
+  seedState(ctx, '2026-12-31');
+  const st = ctx.v2Load_(ctx.SpreadsheetApp.openById());
+  st.rosterEvents = [{ id: 'old-swap', from: '2027-01-10', type: 'swap', payload: { group: 'Recipe' }, createdAt: '2026-12-31', by: '管理員', seq: 1 }];
+  ctx.v2Save_(ctx.SpreadsheetApp.openById(), st);
+  ctx.v2_(ctx.SpreadsheetApp.openById(), { action: 'v2.pull', token: session(ctx, 'admin') });
+  const roster = ctx.rosterOn_(ctx.v2Load_(ctx.SpreadsheetApp.openById()), '2027-01-10');
+  assert(roster.Recipe.NA.includes('張家豪'), 'legacy Recipe swap was lost');
+  assert(roster.Inform.DA.includes('王志明'), 'legacy swap changed another group');
+});
+
+await test('personal move date stays independent of an all-group swap', async () => {
+  const ctx = await loadBackend(Date.UTC(2026, 11, 31, 4, 0, 0));
+  seedState(ctx, '2026-12-31');
+  const token = session(ctx, 'admin');
+  assert(admin(ctx, token, 'move', { id: 'Recipe|DA|張家豪', group: 'Recipe', shift: 'DB', from: '2027-01-05' }).ok, 'move failed');
+  assert(admin(ctx, token, 'dnSwap', { from: '2027-01-10' }).ok, 'swap failed');
+  const st = ctx.v2Load_(ctx.SpreadsheetApp.openById());
+  assert(placeOf(ctx.rosterOn_(st, '2027-01-05'), '張家豪') === 'Recipe|DB', 'move date was overwritten');
+  assert(placeOf(ctx.rosterOn_(st, '2027-01-10'), '張家豪') === 'Recipe|NB', 'swap did not follow the moved person');
+  assert(placeOf(ctx.rosterOn_(st, '2027-01-04'), '張家豪') === 'Recipe|DA', 'date before the move changed');
+});
+
+await test('interleaved personal move and all-group swap ignore input order', async () => {
+  const run = async (order) => {
+    const ctx = await loadBackend(Date.UTC(2026, 11, 31, 4, 0, 0));
+    seedState(ctx, '2026-12-31');
+    const token = session(ctx, 'admin');
+    for (const step of order) assert(admin(ctx, token, step.cmd, step.value).ok, step.cmd + ' failed');
+    const st = ctx.v2Load_(ctx.SpreadsheetApp.openById());
+    return ['2027-01-05', '2027-01-10'].map(d => d + placeOf(ctx.rosterOn_(st, d), '張家豪') + placeOf(ctx.rosterOn_(st, d), '王志明')).join('|');
+  };
+  const a = await run([
+    { cmd: 'dnSwap', value: { from: '2027-01-10' } },
+    { cmd: 'move', value: { id: 'Recipe|DA|張家豪', group: 'Inform', shift: 'DB', from: '2027-01-05' } }
+  ]);
+  const b = await run([
+    { cmd: 'move', value: { id: 'Recipe|DA|張家豪', group: 'Inform', shift: 'DB', from: '2027-01-05' } },
+    { cmd: 'dnSwap', value: { from: '2027-01-10' } }
+  ]);
+  assert(a === b, 'input order changed roster: ' + a + ' vs ' + b);
 });
 
 await test('Taipei midnight and month boundary keep today frozen', async () => {
@@ -208,7 +293,7 @@ await test('Taipei midnight and month boundary keep today frozen', async () => {
     action: 'v2.ops', token,
     ops: [{ mk: '2026-12', g: 'Recipe', s: 'DA', name: '張家豪', d: 31, leave: false, ot: false, cover: '', base: { leave: true, ot: false, cover: '' } }]
   });
-  assert(/不可修改/.test((pastEdit.conflicts || []).join(' ')), 'Dec 31 became editable after month rollover');
+  assert(!(pastEdit.conflicts || []).length, 'admin could not edit the previous day after rollover: ' + JSON.stringify(pastEdit.conflicts));
 });
 
 function setLeaders(ctx, leaders) {
