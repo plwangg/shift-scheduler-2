@@ -519,7 +519,6 @@ function seedFutureLeave(ctx, iso, name, shift) {
   if (!st.months[mk]) st.months[mk] = {};
   if (!st.months[mk].Recipe) st.months[mk].Recipe = {};
   st.months[mk].Recipe[d] = { leave: { [shift]: [name] }, ot: {}, cover: {} };
-  delete st.recordBase;
   ctx.v2Save_(ctx.SpreadsheetApp.openById(), st);
 }
 function leaveShift(ctx, iso, name) {
@@ -641,7 +640,6 @@ await test('records stay frozen after the effective date becomes today or past',
   st0.months['2027-01'] = st0.months['2027-01'] || {};
   st0.months['2027-01'].Recipe = st0.months['2027-01'].Recipe || {};
   st0.months['2027-01'].Recipe['8'] = { leave: { DA: ['陳怡君'] }, ot: {}, cover: {} };
-  delete st0.recordBase;
   ctx.v2Save_(ctx.SpreadsheetApp.openById(), st0);
   const token = session(ctx, 'admin');
   assert(admin(ctx, token, 'move', { id: 'Recipe|DA|張家豪', group: 'Recipe', shift: 'DB', from: '2027-01-05', records: 'move' }).ok, 'move failed');
@@ -676,7 +674,6 @@ await test('draw results survive the next load', async () => {
   const st = ctx.v2Load_(ctx.SpreadsheetApp.openById());
   st.drawnTo = '2026-12-31';
   st.months['2027-01'] = { Recipe: { '3': { leave: {}, ot: { DA: ['張家豪', '陳怡君'] }, cover: {} } } };
-  delete st.recordBase;
   ctx.v2Save_(ctx.SpreadsheetApp.openById(), st);
   ctx.v2_(ctx.SpreadsheetApp.openById(), { action: 'v2.pull', token });
   const drawn = dayRec(ctx, '2027-01-03');
