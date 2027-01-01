@@ -30,6 +30,13 @@ async function withPage(fn) {
   finally { await browser.close(); server.close(); }
 }
 
+async function confirmAdminPreview(page) {
+  const preview = page.locator('#admPreview');
+  await preview.waitFor({ state: 'visible' });
+  await preview.getByRole('button', { name: '確認儲存' }).click();
+  await preview.waitFor({ state: 'hidden' });
+}
+
 async function loginAdmin(page, origin) {
   await page.goto(origin + '/?demo=1');
   await page.waitForSelector('#authForm');
@@ -75,48 +82,43 @@ async function applyAdmin(page, cmd, value) {
   await page.locator('[data-view-btn="people"]').first().click();
   if (cmd === 'add') {
     await page.locator('#btnAdmin').click();
+    await page.locator('#admFrom').fill(value.from);
     await page.locator('#admName').fill(value.name);
     await page.locator('#admGroup').selectOption(value.group);
     await page.locator('#admShift').selectOption(value.shift);
-    await page.locator('#admFrom').fill(value.from);
     await page.locator('#admAddForm button[type=submit]').click();
+    await confirmAdminPreview(page);
     if (await page.locator('#adminDlg').evaluate(el => el.open)) await page.locator('#btnCloseAdmin').click();
   } else if (cmd === 'dnSwap') {
     await page.locator('#btnAdmin').click();
-    await page.locator('#admSwapGroup').selectOption(value.group);
-    await page.locator('#admSwapFrom').fill(value.from);
-    await page.locator('#btnDnSwap').click();
-    const conflict = page.locator('#admSwapConflict');
-    if (await conflict.isVisible().catch(() => false)) {
-      await conflict.getByRole('button', { name: '保留原紀錄並套用' }).click();
-    }
+    await page.locator('#admFrom').fill(value.from);
+    await page.locator('#admFrom').dispatchEvent('change');
+    await page.locator('[data-swap="' + value.group + '"]').click();
+    await confirmAdminPreview(page);
     if (await page.locator('#adminDlg').evaluate(el => el.open)) await page.locator('#btnCloseAdmin').click();
   } else {
     await page.evaluate(({ cmd, value }) => {
       const key = 'shift2.demo.state';
       const st = JSON.parse(localStorage.getItem(key));
-      // Practice mode stores the normalized state; re-apply through the page by writing history the UI will load.
       window.__pendingAdmin = { cmd, value, st };
     }, { cmd, value });
     if (cmd !== 'settings') await page.locator('#btnAdmin').click();
     if (cmd === 'remove') {
       await page.locator('#admFrom').fill(value.from);
-      page.once('dialog', () => {});
+      await page.locator('#admFrom').dispatchEvent('change');
       const row = page.locator('.adm-row[data-id="' + value.id + '"]');
-      await row.getByRole('button', { name: '移除' }).click();
-      const ask = page.locator('#askDlg');
-      if (await ask.evaluate(el => el.open).catch(() => false)) await page.locator('#askOk').click();
-      const conflict = page.locator('#admSwapConflict');
-      if (await conflict.isVisible().catch(() => false)) await conflict.getByRole('button', { name: '保留原紀錄並套用' }).click();
+      await row.locator('[data-person]').click();
+      await page.locator('.adm-row.open').getByRole('button', { name: '移除' }).click();
+      await confirmAdminPreview(page);
     } else if (cmd === 'move') {
+      await page.locator('#admFrom').fill(value.from);
+      await page.locator('#admFrom').dispatchEvent('change');
       const row = page.locator('.adm-row[data-id="' + value.id + '"]');
-      await row.getByRole('button', { name: '調整' }).click();
-      await page.locator('#admMoveGroup').selectOption(value.group);
-      await page.locator('#admMoveShift').selectOption(value.shift);
-      await page.locator('#admMoveFrom').fill(value.from);
-      await page.locator('#btnMovePerson').click();
-      const conflict = page.locator('#admMoveConflict');
-      if (await conflict.isVisible().catch(() => false)) await conflict.getByRole('button', { name: '保留原紀錄並套用' }).click();
+      await row.locator('[data-person]').click();
+      await page.locator('#admEditGroup').selectOption(value.group);
+      await page.locator('#admEditShift').selectOption(value.shift);
+      await page.locator('.adm-row.open').getByRole('button', { name: '套用' }).click();
+      await confirmAdminPreview(page);
     } else if (cmd === 'settings') {
       if (await page.locator('#adminDlg').evaluate(el => el.open).catch(() => false)) await page.locator('#btnCloseAdmin').click();
       await page.locator('#btnMenu').click();
@@ -191,6 +193,170 @@ await test('roster changes leave today and past byte-identical', async () => {
     await page.locator('#btnNextM').click();
     const futureAfter = await page.locator('#calGrid').innerText();
     assert(futureAfter !== futureBefore, 'future calendar did not change');
+  });
+});
+
+await test('editing a scheduled move survives rerender and add can be edited in the list', async () => {
+  await withPage(async (page, origin) => {
+    await loginAdmin(page, origin);
+    const future = await page.evaluate(() => {
+      const t = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Taipei', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
+      return new Date(Date.parse(t + 'T00:00:00Z') + 3 * 86400000).toISOString().slice(0, 10);
+    });
+    await applyAdmin(page, 'move', { id: 'Recipe|DA|張家豪', group: 'Recipe', shift: 'DB', from: future });
+    await page.locator('[data-view-btn="people"]').first().click();
+    await page.locator('#btnAdmin').click();
+    await page.locator('#admEvents').getByRole('button', { name: '修改' }).click();
+    await page.locator('#admSearch').fill('家');
+    await page.locator('#admSearch').fill('');
+    await page.locator('#admEventShift').selectOption('NA');
+    await page.locator('#admEvents .adm-event.open').getByRole('button', { name: '套用' }).click();
+    await confirmAdminPreview(page);
+    const events = await page.evaluate(() => JSON.parse(localStorage.getItem('shift2.demo.state')).rosterEvents || []);
+    assert(events.filter(e => e.type === 'move').length === 1, 'rerender created a second move');
+    assert(events.find(e => e.type === 'move').payload.shift === 'NA', 'edited move did not stick');
+
+    await page.locator('#admName').fill('排程新人');
+    await page.locator('#admAddForm button[type=submit]').click();
+    await confirmAdminPreview(page);
+    assert(await page.locator('#admName').inputValue() === '', 'add did not clear the name field');
+    const addRow = page.locator('#admEvents .adm-event', { hasText: '排程新人' });
+    await addRow.getByRole('button', { name: '修改' }).click();
+    await addRow.locator('select').nth(1).selectOption('NB');
+    await addRow.getByRole('button', { name: '套用' }).click();
+    await confirmAdminPreview(page);
+    const after = await page.evaluate(() => JSON.parse(localStorage.getItem('shift2.demo.state')).rosterEvents || []);
+    assert(after.find(e => e.type === 'add').payload.shift === 'NB', 'scheduled add was not edited');
+  });
+});
+
+await test('manual tomorrow date is not overwritten by swap suggestion', async () => {
+  await withPage(async (page, origin) => {
+    await loginAdmin(page, origin);
+    await page.locator('[data-view-btn="people"]').first().click();
+    await page.locator('#btnAdmin').click();
+    const dates = await page.evaluate(() => {
+      const t = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Taipei', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
+      const add = n => new Date(Date.parse(t + 'T00:00:00Z') + n * 86400000).toISOString().slice(0, 10);
+      return { tomorrow: add(1), later: add(10) };
+    });
+    await page.locator('#admFrom').fill(dates.later);
+    await page.locator('#admFrom').dispatchEvent('change');
+    await page.locator('[data-swap="Recipe"]').click();
+    await confirmAdminPreview(page);
+    await page.locator('#admFrom').fill(dates.tomorrow);
+    await page.locator('#admFrom').dispatchEvent('change');
+    await page.locator('[data-swap="Recipe"]').click();
+    const preview = await page.locator('#admPreview').innerText();
+    assert(preview.includes(dates.tomorrow), 'swap overwrote the chosen tomorrow date: ' + preview);
+  });
+});
+
+await test('cancel preview keeps a back button and says cleared records stay gone', async () => {
+  await withPage(async (page, origin) => {
+    await loginAdmin(page, origin);
+    const future = await page.evaluate(() => {
+      const t = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Taipei', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
+      return new Date(Date.parse(t + 'T00:00:00Z') + 4 * 86400000).toISOString().slice(0, 10);
+    });
+    await applyAdmin(page, 'dnSwap', { group: 'Recipe', from: future });
+    await page.locator('[data-view-btn="people"]').first().click();
+    await page.locator('#btnAdmin').click();
+    await page.locator('#admEvents').getByRole('button', { name: '取消' }).click();
+    const preview = page.locator('#admPreview');
+    await preview.waitFor({ state: 'visible' });
+    assert(await preview.getByRole('button', { name: '返回' }).isVisible(), 'cancel preview missing back');
+    const text = await preview.innerText();
+    assert(text.includes('不會恢復'), 'cancel preview did not say cleared records stay gone: ' + text);
+    await preview.getByRole('button', { name: '返回' }).click();
+  });
+});
+
+await test('editing a scheduled add keeps that event date', async () => {
+  await withPage(async (page, origin) => {
+    await loginAdmin(page, origin);
+    const dates = await page.evaluate(() => {
+      const t = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Taipei', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
+      const add = n => new Date(Date.parse(t + 'T00:00:00Z') + n * 86400000).toISOString().slice(0, 10);
+      return { eventDay: add(6), otherDay: add(2) };
+    });
+    await applyAdmin(page, 'add', { name: '日期新人', group: 'Recipe', shift: 'DA', from: dates.eventDay });
+    await page.locator('[data-view-btn="people"]').first().click();
+    await page.locator('#btnAdmin').click();
+    await page.locator('#admFrom').fill(dates.otherDay);
+    await page.locator('#admFrom').dispatchEvent('change');
+    const row = page.locator('#admEvents .adm-event', { hasText: '日期新人' });
+    await row.getByRole('button', { name: '修改' }).click();
+    await row.locator('select').nth(1).selectOption('DB');
+    await row.getByRole('button', { name: '套用' }).click();
+    await confirmAdminPreview(page);
+    const ev = await page.evaluate(() => (JSON.parse(localStorage.getItem('shift2.demo.state')).rosterEvents || []).find(e => e.type === 'add' && e.payload.name === '日期新人'));
+    assert(ev && ev.payload.shift === 'DB', 'shift was not updated');
+    assert(ev.from === dates.eventDay, 'edit changed the event date to ' + (ev && ev.from));
+  });
+});
+
+await test('move preview lists draw slots that will be cleared', async () => {
+  await withPage(async (page, origin) => {
+    await loginAdmin(page, origin);
+    const future = await page.evaluate(() => {
+      const t = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Taipei', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
+      return new Date(Date.parse(t + 'T00:00:00Z') + 5 * 86400000).toISOString().slice(0, 10);
+    });
+    await page.evaluate((iso) => {
+      const st = JSON.parse(localStorage.getItem('shift2.demo.state'));
+      const mk = iso.slice(0, 7), d = String(+iso.slice(8));
+      st.months[mk] = st.months[mk] || {};
+      st.months[mk].Recipe = st.months[mk].Recipe || {};
+      st.months[mk].Recipe[d] = { leave: {}, ot: { DA: ['張家豪'] }, cover: {}, draw: { DA: { cap: 1, order: ['張家豪'], win: ['張家豪'] } } };
+      localStorage.setItem('shift2.demo.state', JSON.stringify(st));
+    }, future);
+    await page.reload();
+    await page.waitForSelector('body:not(.locked), #authForm');
+    if (await page.locator('body.locked').count()) await page.getByRole('button', { name: '管理員' }).click();
+    await page.locator('[data-view-btn="people"]').locator('visible=true').click();
+    await page.locator('#btnAdmin').click();
+    await page.locator('#admFrom').fill(future);
+    await page.locator('#admFrom').dispatchEvent('change');
+    const row = page.locator('.adm-row[data-id="Recipe|DA|張家豪"]');
+    await row.locator('[data-person]').click();
+    await page.locator('#admEditShift').selectOption('DB');
+    await page.locator('.adm-row.open').getByRole('button', { name: '套用' }).click();
+    const text = await page.locator('#admPreview').innerText();
+    assert(text.includes('抽籤') && text.includes('張家豪'), 'preview did not list the draw slot: ' + text);
+    await page.locator('#admPreview').getByRole('button', { name: '返回' }).click();
+  });
+});
+
+await test('moving an add event earlier does not preview a clear', async () => {
+  await withPage(async (page, origin) => {
+    await loginAdmin(page, origin);
+    const dates = await page.evaluate(() => {
+      const t = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Taipei', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
+      const add = n => new Date(Date.parse(t + 'T00:00:00Z') + n * 86400000).toISOString().slice(0, 10);
+      return { later: add(8), earlier: add(4) };
+    });
+    await applyAdmin(page, 'add', { name: '預覽新人', group: 'Recipe', shift: 'DA', from: dates.later });
+    await page.evaluate((iso) => {
+      const st = JSON.parse(localStorage.getItem('shift2.demo.state'));
+      const mk = iso.slice(0, 7), d = String(+iso.slice(8));
+      st.months[mk] = st.months[mk] || {};
+      st.months[mk].Recipe = st.months[mk].Recipe || {};
+      st.months[mk].Recipe[d] = { leave: { DA: ['預覽新人'] }, ot: {}, cover: {} };
+      localStorage.setItem('shift2.demo.state', JSON.stringify(st));
+    }, dates.earlier);
+    await page.reload();
+    await page.waitForSelector('body:not(.locked), #authForm');
+    if (await page.locator('body.locked').count()) await page.getByRole('button', { name: '管理員' }).click();
+    await page.locator('[data-view-btn="people"]').locator('visible=true').click();
+    await page.locator('#btnAdmin').click();
+    await page.locator('#admFrom').fill(dates.earlier);
+    await page.locator('#admFrom').dispatchEvent('change');
+    const row = page.locator('#admEvents .adm-event', { hasText: '預覽新人' });
+    await row.getByRole('button', { name: '改日期' }).click();
+    const text = await page.locator('#admPreview').innerText();
+    assert(!text.includes('將清空') && !text.includes('清空後須由本人'), 'add date preview showed a clear warning: ' + text);
+    await page.locator('#admPreview').getByRole('button', { name: '返回' }).click();
   });
 });
 

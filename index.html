@@ -294,7 +294,7 @@ dialog{border:1px solid var(--line-2);border-radius:5px;padding:0;background:var
 dialog[open]{display:flex;flex-direction:column}
 dialog::backdrop{background:rgba(30,26,20,.46)}
 #todayDlg{width:min(1120px,calc(100vw - 32px))}
-#adminDlg,#setDlg{width:min(680px,calc(100vw - 32px))}
+#adminDlg,#setDlg{width:min(760px,calc(100vw - 32px))}
 #askDlg,#menuDlg{width:min(380px,calc(100vw - 32px))}
 .dlg-head{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;padding:16px 12px 12px 20px;border-bottom:1px solid var(--line)}
 .dlg-head h2{font:700 19px/1.4 var(--serif);letter-spacing:.06em}
@@ -349,14 +349,25 @@ body:not(.role-member) .only-member,body.role-member .only-lead{display:none}
 .adm-add{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:8px}
 .adm-add input{flex:1 1 140px;width:auto}
 .adm-add select{width:auto}
-.adm-list{display:flex;flex-direction:column;max-height:300px;overflow-y:auto;margin-top:6px}
+.adm-list{display:flex;flex-direction:column;gap:14px;margin-top:6px}
+.adm-group{display:flex;flex-direction:column;gap:8px}
+.adm-shift{display:flex;flex-direction:column}
+.adm-shift h4{margin:0 0 4px;font:700 13px/1.4 var(--sans);letter-spacing:.08em;color:var(--ink-2)}
 .adm-row{display:flex;align-items:center;gap:6px;padding:7px 2px;border-bottom:1px solid var(--line);flex-wrap:wrap}
+.adm-row.open{background:var(--paper-2);padding:8px}
+.adm-edit{flex-basis:100%;display:flex;gap:6px;flex-wrap:wrap;align-items:end;padding:4px 0 2px}
 .adm-tools{display:flex;gap:6px;flex-wrap:wrap;align-items:end;margin:8px 0}
 .adm-tools label{display:flex;flex-direction:column;gap:4px;font-size:13px;color:var(--ink-2)}
 .adm-tools input,.adm-tools select{width:auto;min-width:8em}
+.adm-event{display:flex;gap:8px;flex-wrap:wrap;align-items:center;padding:8px 0;border-bottom:1px solid var(--line)}
+.adm-event b{flex:1;min-width:12em;font-weight:500}
+.adm-swap{display:flex;gap:8px;flex-wrap:wrap;align-items:end;margin:6px 0}
 .conflict-list{margin:0;padding-left:1.2em;font-size:13px;color:var(--ink-2);max-height:160px;overflow:auto}
 .adm-who{flex:1;min-width:0;display:flex;flex-direction:column}
+.adm-row .adm-who{background:none;border:0;padding:0;min-height:0;text-align:left;cursor:pointer;box-shadow:none}
 .adm-who small{font-size:12px;color:var(--ink-2)}
+.adm-preview{display:flex;flex-direction:column;gap:8px;padding:12px;border:1px solid var(--line-2);background:var(--card)}
+.adm-preview[hidden]{display:none}
 body.role-leader .adm-only{display:none}
 body:not(.role-admin) .only-admin,body.role-admin .not-admin{display:none}
 body.admin-view [data-f="mine"]{display:none}
@@ -437,6 +448,7 @@ button.tv-name:hover{border-color:var(--ink)}
   .dlg-body{padding:14px 16px calc(18px + env(safe-area-inset-bottom))}
   .btn,dialog form button[type=submit],.auth-form button{min-height:44px}
   .adm-row{flex-wrap:wrap}.adm-who{flex-basis:100%}
+  .adm-event b{flex-basis:100%}
   .adm-leaders{grid-template-columns:1fr}
   #pplSearch,#dtPerson{flex:1;width:auto}
   #toast{bottom:76px}
@@ -756,6 +768,24 @@ button.tv-name:hover{border-color:var(--ink)}
 <dialog id="adminDlg" aria-labelledby="admTitle">
   <div class="dlg-head"><h2 id="admTitle">名單管理</h2><button type="button" class="icon-btn" id="btnCloseAdmin" aria-label="關閉">×</button></div>
   <div class="dlg-body">
+    <section class="adm-only">
+      <label class="field-lbl" for="admFrom">生效日</label>
+      <input type="date" id="admFrom" aria-label="生效日">
+      <p class="hint">名單異動自生效日起算，生效日必須是明天或之後。今天與過去的班表不會改變。</p>
+    </section>
+    <section class="adm-only">
+      <h3 class="adm-h">已排定異動</h3>
+      <div id="admEvents"></div>
+    </section>
+    <section class="adm-only">
+      <div class="adm-preview" id="admPreview" hidden></div>
+    </section>
+    <section class="adm-only">
+      <h3 class="adm-h">日夜切換</h3>
+      <p class="hint">該組 DA 與 NA、DB 與 NB 互換。建議日期為上次切換後四個月，可再改上方生效日。</p>
+      <div id="admSwaps"></div>
+    </section>
+    <section class="adm-only" id="admLeaderNote" hidden></section>
     <section class="adm-only"><h3 class="adm-h">組長指派</h3><div class="adm-leaders" id="admLeaders"></div></section>
     <section>
       <h3 class="adm-h" id="admCount">人員</h3>
@@ -763,34 +793,10 @@ button.tv-name:hover{border-color:var(--ink)}
         <input type="text" id="admName" maxlength="20" placeholder="新增姓名" aria-label="新增姓名">
         <select id="admGroup" aria-label="組別"><option>Recipe</option><option>Inform</option><option>Review</option></select>
         <select id="admShift" aria-label="班別"><option>DA</option><option>DB</option><option>NA</option><option>NB</option></select>
-        <input type="date" id="admFrom" aria-label="生效日">
         <button type="submit" class="primary">新增</button>
       </form>
-      <p class="hint adm-only">名單異動自生效日起算，生效日必須是明天或之後。今天與過去的班表不會改變。</p>
       <input type="search" id="admSearch" placeholder="搜尋姓名、組別、班別" aria-label="搜尋人員">
       <div class="adm-list" id="admList"></div>
-    </section>
-    <section class="adm-only" id="admMoveSec" hidden>
-      <h3 class="adm-h">調整組別班別</h3>
-      <p class="hint" id="admMoveWho"></p>
-      <div class="adm-tools">
-        <label>組別<select id="admMoveGroup"><option>Recipe</option><option>Inform</option><option>Review</option></select></label>
-        <label>班別<select id="admMoveShift"><option>DA</option><option>DB</option><option>NA</option><option>NB</option></select></label>
-        <label>生效日<input type="date" id="admMoveFrom"></label>
-        <button type="button" class="primary" id="btnMovePerson">套用</button>
-        <button type="button" class="btn quiet" id="btnMoveCancel">取消</button>
-      </div>
-      <div id="admMoveConflict" hidden></div>
-    </section>
-    <section class="adm-only">
-      <h3 class="adm-h">日夜切換</h3>
-      <p class="hint">選定組別與生效日後，該組 DA 與 NA、DB 與 NB 互換。今天與過去維持原班。</p>
-      <div class="adm-tools">
-        <label>組別<select id="admSwapGroup"><option>Recipe</option><option>Inform</option><option>Review</option></select></label>
-        <label>生效日<input type="date" id="admSwapFrom"></label>
-        <button type="button" class="primary" id="btnDnSwap">日夜切換</button>
-      </div>
-      <div id="admSwapConflict" hidden></div>
     </section>
     <section class="adm-only">
       <h3 class="adm-h">首次登入啟用碼（選用）</h3>
@@ -1023,12 +1029,16 @@ function normalizeState(raw) {
   }
   if (raw.rules) Object.assign(out, { rules: raw.rules, notes: raw.notes || [], log: raw.log || [], mine: raw.mine });
   out.rosterHistory = sanitizeHistory(raw.rosterHistory, out.roster, out.anchor);
-  syncTodayRoster(out);
+  if (Array.isArray(raw.rosterEvents)) out.rosterEvents = raw.rosterEvents;
+  if (raw.rosterEventSeq) out.rosterEventSeq = raw.rosterEventSeq;
+  if (Array.isArray(out.rosterEvents) || !raw.rosterHistory) ensureHistory(out);
+  else syncTodayRoster(out);
   return out;
 }
 
 const HISTORY_BEGIN = '0001-01-01';
 const DN_SWAP = { DA: 'NA', NA: 'DA', DB: 'NB', NB: 'DB' };
+const EVENT_RANK = { replace: 0, remove: 1, add: 2, move: 3, swap: 4, anchor: 5 };
 function cloneRoster(roster) {
   const out = {};
   for (const g of GROUPS) {
@@ -1036,6 +1046,128 @@ function cloneRoster(roster) {
     for (const s of SHIFTS) out[g][s] = [...new Set(((roster && roster[g] && roster[g][s]) || []).map(cleanName).filter(Boolean))];
   }
   return out;
+}
+function uid() { return (crypto.randomUUID && crypto.randomUUID()) || ('e' + Math.random().toString(16).slice(2)); }
+function sanitizeEvents(raw) {
+  return (Array.isArray(raw) ? raw : []).filter(e => e && /^\d{4}-\d{2}-\d{2}$/.test(e.from) && e.type in EVENT_RANK).map(e => ({
+    id: String(e.id || uid()), from: e.from, type: e.type, payload: e.payload && typeof e.payload === 'object' ? e.payload : {}, createdAt: String(e.createdAt || ''), by: String(e.by || ''), seq: Number(e.seq) || 0
+  }));
+}
+function eventCmp(a, b) { return a.from.localeCompare(b.from) || (EVENT_RANK[a.type] - EVENT_RANK[b.type]) || ((a.seq || 0) - (b.seq || 0)) || String(a.createdAt).localeCompare(b.createdAt) || String(a.id).localeCompare(b.id); }
+function makeEvent(st, from, type, payload) {
+  if (st) st.rosterEventSeq = (Number(st.rosterEventSeq) || 0) + 1;
+  return { id: uid(), from, type, payload: payload || {}, createdAt: new Date().toISOString(), by: (user && user.name) || '', seq: st ? st.rosterEventSeq : 0 };
+}
+function peopleMap(roster) {
+  const map = {};
+  for (const g of GROUPS) for (const s of SHIFTS) for (const n of roster[g][s] || []) map[n.toLowerCase()] = { name: n, group: g, shift: s };
+  return map;
+}
+function findPlace(roster, name) { return peopleMap(roster)[String(name || '').toLowerCase()] || null; }
+function removeName(roster, name) {
+  const key = String(name || '').toLowerCase();
+  for (const g of GROUPS) for (const s of SHIFTS) roster[g][s] = roster[g][s].filter(n => n.toLowerCase() !== key);
+}
+function applySwap(roster, g) {
+  if (!GROUPS.includes(g)) return;
+  const next = { DA: [], DB: [], NA: [], NB: [] };
+  for (const s of SHIFTS) for (const n of roster[g][s] || []) next[DN_SWAP[s]].push(n);
+  roster[g] = next;
+}
+function applyEvent(bag, ev) {
+  const p = ev.payload || {};
+  if (ev.type === 'replace') { bag.roster = cloneRoster(p.roster); if (/^\d{4}-\d{2}-\d{2}$/.test(p.anchor)) bag.anchor = p.anchor; }
+  else if (ev.type === 'add' && p.name && GROUPS.includes(p.group) && SHIFTS.includes(p.shift) && !bag.roster[p.group][p.shift].includes(p.name)) bag.roster[p.group][p.shift].push(p.name);
+  else if (ev.type === 'remove') removeName(bag.roster, p.name);
+  else if (ev.type === 'move' && p.name && GROUPS.includes(p.group) && SHIFTS.includes(p.shift)) { removeName(bag.roster, p.name); bag.roster[p.group][p.shift].push(p.name); }
+  else if (ev.type === 'swap') applySwap(bag.roster, p.group);
+  else if (ev.type === 'anchor' && /^\d{4}-\d{2}-\d{2}$/.test(p.anchor)) bag.anchor = p.anchor;
+}
+function groupSwapped(prev, next, g) {
+  const a = {}, b = {};
+  for (const s of SHIFTS) { for (const n of prev[g][s] || []) a[n.toLowerCase()] = s; for (const n of next[g][s] || []) b[n.toLowerCase()] = s; }
+  const keys = Object.keys(a);
+  if (keys.length !== Object.keys(b).length) return false;
+  let changed = false;
+  for (const k of keys) {
+    if (!b[k]) return false;
+    if (b[k] !== a[k]) { if (b[k] !== DN_SWAP[a[k]]) return false; changed = true; }
+  }
+  return changed;
+}
+function diffEvents(prevRoster, prevAnchor, nextRoster, nextAnchor, from) {
+  const events = [], work = cloneRoster(prevRoster);
+  for (const g of GROUPS) if (groupSwapped(work, nextRoster, g)) { applySwap(work, g); events.push(makeEvent(null, from, 'swap', { group: g })); }
+  const a = peopleMap(work), b = peopleMap(nextRoster);
+  for (const k of Object.keys(a)) {
+    if (!b[k]) events.push(makeEvent(null, from, 'remove', { name: a[k].name }));
+    else if (a[k].group !== b[k].group || a[k].shift !== b[k].shift) events.push(makeEvent(null, from, 'move', { name: a[k].name, group: b[k].group, shift: b[k].shift, fromGroup: a[k].group, fromShift: a[k].shift }));
+  }
+  for (const k of Object.keys(b)) if (!a[k]) events.push(makeEvent(null, from, 'add', { name: b[k].name, group: b[k].group, shift: b[k].shift }));
+  if (String(prevAnchor) !== String(nextAnchor)) events.push(makeEvent(null, from, 'anchor', { anchor: nextAnchor }));
+  return events;
+}
+function migrateEvents(st) {
+  if (Array.isArray(st.rosterEvents)) { st.rosterEvents = sanitizeEvents(st.rosterEvents); return; }
+  const today = taipeiNow().iso, hist = sanitizeHistory(st.rosterHistory, st.roster, st.anchor);
+  let cur = hist[0];
+  for (const v of hist) if (v.from <= today) cur = v;
+  const events = [];
+  for (const v of hist) {
+    if (v.from <= today) continue;
+    events.push(...diffEvents(cur.roster, cur.anchor, v.roster, v.anchor, v.from));
+    cur = v;
+  }
+  for (const e of events) { st.rosterEventSeq = (Number(st.rosterEventSeq) || 0) + 1; e.seq = st.rosterEventSeq; }
+  st.rosterEvents = events;
+}
+function rebuildFutureHistory(st) {
+  const today = taipeiNow().iso;
+  const kept = sanitizeHistory(st.rosterHistory, st.roster, st.anchor).filter(v => v.from <= today);
+  if (!kept.length) kept.push({ from: HISTORY_BEGIN, anchor: st.anchor, roster: cloneRoster(st.roster) });
+  const bag = { roster: cloneRoster(kept[kept.length - 1].roster), anchor: kept[kept.length - 1].anchor };
+  const future = sanitizeEvents(st.rosterEvents).filter(e => e.from > today).sort(eventCmp);
+  for (let i = 0; i < future.length; ) {
+    const from = future[i].from;
+    while (i < future.length && future[i].from === from) applyEvent(bag, future[i++]);
+    kept.push({ from, anchor: bag.anchor, roster: cloneRoster(bag.roster) });
+  }
+  st.rosterHistory = sanitizeHistory(kept, st.roster, st.anchor);
+  st.rosterEvents = sanitizeEvents(st.rosterEvents);
+}
+function ensureHistory(st) {
+  st.rosterHistory = sanitizeHistory(st.rosterHistory, st.roster, st.anchor);
+  migrateEvents(st);
+  rebuildFutureHistory(st);
+  syncTodayRoster(st);
+}
+function commitEvents(st) { rebuildFutureHistory(st); syncTodayRoster(st); }
+function groupNames(roster, group) { return SHIFTS.flatMap(s => (roster[group] && roster[group][s]) || []); }
+function clearPeopleRecords(st, from, names, until) {
+  const want = new Set((names || []).map(n => String(n).toLowerCase()));
+  const note = (iso, g, s, text) => { st.log = st.log || []; st.log.push({ at: new Date().toISOString().slice(0, 19).replace('T', ' '), by: '管理員', date: iso, group: g, shift: s, text }); };
+  for (const mk of Object.keys(st.months || {})) for (const g of GROUPS) for (const d of Object.keys(st.months[mk][g] || {})) {
+    const iso = dateOf(mk, d), rec = st.months[mk][g][d];
+    if (iso < from || iso <= taipeiNow().iso || (until && iso >= until) || !rec) continue;
+    for (const s of SHIFTS) {
+      for (const kind of ['leave', 'ot']) if (rec[kind] && rec[kind][s]) rec[kind][s] = rec[kind][s].filter(n => {
+        if (!want.has(n.toLowerCase())) return true;
+        note(iso, g, s, '清空 ' + n + ' 的' + (kind === 'ot' ? '加班' : '請假'));
+        return false;
+      });
+      if (rec.draw && rec.draw[s]) for (const k of ['order', 'win', 'first']) if (rec.draw[s][k]) rec.draw[s][k] = rec.draw[s][k].filter(n => {
+        if (!want.has(n.toLowerCase())) return true;
+        note(iso, g, s, '清空 ' + n + ' 的抽籤');
+        return false;
+      });
+      if (rec.cover && rec.cover[s]) for (const otName of Object.keys(rec.cover[s])) {
+        if (want.has(otName.toLowerCase()) || want.has(String(rec.cover[s][otName]).toLowerCase())) {
+          note(iso, g, s, '解除代班 ' + otName);
+          delete rec.cover[s][otName];
+        }
+      }
+    }
+  }
 }
 function sanitizeHistory(raw, roster, anchor) {
   const src = Array.isArray(raw) && raw.length ? raw : [{ from: HISTORY_BEGIN, anchor, roster }];
@@ -1117,7 +1249,11 @@ let toastTimer = null;
 function loadState() {
   try {
     const raw = LS.getItem(STATE_KEY);
-    if (raw) return normalizeState(JSON.parse(raw));
+    if (raw) {
+      const st = normalizeState(JSON.parse(raw));
+      if (!Array.isArray(st.rosterEvents)) ensureHistory(st);
+      return st;
+    }
   } catch (_) {}
   const seed = buildSeedState();
   saveStateObj(seed);
@@ -1272,7 +1408,7 @@ async function localApi(action, body) {
       auth.leaders[v.shift] = v.id || '';
     } else if (body.cmd === 'resetPin') delete auth.accounts[v.id];
     else if (body.cmd === 'invite') auth.invite = String(v.code || '').trim().slice(0, 20);
-    else if (body.cmd === 'add' || body.cmd === 'remove' || body.cmd === 'move' || body.cmd === 'dnSwap' || body.cmd === 'settings' || body.cmd === 'import') {
+    else if (body.cmd === 'add' || body.cmd === 'remove' || body.cmd === 'move' || body.cmd === 'dnSwap' || body.cmd === 'settings' || body.cmd === 'import' || body.cmd === 'updateEvent' || body.cmd === 'cancelEvent') {
       const applied = applyLocalAdmin(st, body.cmd, v);
       if (!applied.ok) return applied;
       saveStateObj(st);
@@ -1335,7 +1471,9 @@ function takeServer(r, told) {
   if (r.admin) adminInfo = r.admin;
   const keep = told ? diffRecords(told, state) : [];
   const before = JSON.stringify(state);
-  base = normalizeState(clone(r.data));
+  const payload = clone(r.data);
+  if (r.admin && Array.isArray(r.admin.rosterEvents)) payload.rosterEvents = r.admin.rosterEvents;
+  base = normalizeState(payload);
   state = clone(base);
   applyRecords(state, keep);
   saveStateObj(state);
@@ -1447,7 +1585,12 @@ function signedIn(r, id) {
     touched = new Set(cached ? cached.touched : []);
     if (user.role !== 'admin') touched.add(user.id);
     if (cached && LS.getItem(STATE_KEY)) { state = loadState(); takeServer(r, cached.base); }
-    else { state = normalizeState(clone(r.data)); takeServer(r); }
+    else {
+      const payload = clone(r.data);
+      if (r.admin && Array.isArray(r.admin.rosterEvents)) payload.rosterEvents = r.admin.rosterEvents;
+      state = normalizeState(payload);
+      takeServer(r);
+    }
   } else state = localData();
   enter();
   syncNow();
@@ -1629,8 +1772,8 @@ async function adminCmd(cmd, value) {
     const r = await api('admin', { cmd, value });
     if (!r.ok) {
       if (r.error === 'AUTH') expireSession();
-      else if (r.error !== 'RECORD_CONFLICT') toast('※ ' + r.message);
-      return r.error === 'RECORD_CONFLICT' ? r : false;
+      else toast('※ ' + r.message);
+      return false;
     }
     if (cloud) takeServer(r, base);
     else { adminInfo = r.admin; state = localData(); }
@@ -1658,14 +1801,6 @@ function futureFromLocal(v) {
   if (from <= taipeiNow().iso) return { err: { ok: false, error: 'BAD_REQUEST', message: '生效日必須是明天或之後（台北時間）' } };
   return { from };
 }
-function mapHistoryFrom(st, from, mapRoster) {
-  st.rosterHistory = sanitizeHistory(st.rosterHistory, st.roster, st.anchor);
-  const base = versionOn(st, from);
-  const start = { from, anchor: base.anchor, roster: mapRoster(cloneRoster(base.roster)) };
-  const later = st.rosterHistory.filter(v => v.from > from).map(v => ({ from: v.from, anchor: v.anchor, roster: mapRoster(cloneRoster(v.roster)) }));
-  st.rosterHistory = sanitizeHistory(st.rosterHistory.filter(v => v.from < from).concat([start], later), st.roster, st.anchor);
-  syncTodayRoster(st);
-}
 function futureRecords(st, from, pred) {
   const out = [];
   for (const mk of Object.keys(st.months || {})) for (const g of GROUPS) for (const d of Object.keys(st.months[mk][g] || {})) {
@@ -1674,61 +1809,99 @@ function futureRecords(st, from, pred) {
     for (const s of SHIFTS) {
       for (const n of (rec.leave && rec.leave[s]) || []) if (pred(g, s, n, '請假')) out.push({ date: iso, group: g, shift: s, name: n, kind: '請假' });
       for (const n of (rec.ot && rec.ot[s]) || []) if (pred(g, s, n, '加班')) out.push({ date: iso, group: g, shift: s, name: n, kind: '加班' });
+      if (rec.draw && rec.draw[s]) {
+        const drawn = new Set([...(rec.draw[s].order || []), ...(rec.draw[s].win || []), ...(rec.draw[s].first || [])]);
+        for (const n of drawn) if (pred(g, s, n, '抽籤')) out.push({ date: iso, group: g, shift: s, name: n, kind: '抽籤' });
+      }
+      if (rec.cover && rec.cover[s]) for (const otName of Object.keys(rec.cover[s])) {
+        const target = rec.cover[s][otName];
+        if (pred(g, s, otName, '代班') || pred(g, OPPOSITE[s], target, '代班')) out.push({ date: iso, group: g, shift: s, name: otName + '→' + target, kind: '代班' });
+      }
     }
   }
   return out;
 }
+function clearPlan(st, cmd, value, event) {
+  const from = value && value.from;
+  if (cmd === 'move' || cmd === 'remove') {
+    const name = (value && value.id && parseId(value.id).name) || (event && event.payload && event.payload.name);
+    return name ? { from, until: '', names: [name] } : null;
+  }
+  if (cmd === 'dnSwap') return { from, until: '', names: groupNames(rosterOn(from, st), value.group) };
+  if (cmd !== 'updateEvent' || !event || !(from < event.from)) return null;
+  if (event.type === 'swap') return { from, until: event.from, names: groupNames(rosterOn(from, st), event.payload.group) };
+  if (event.type === 'move' || event.type === 'remove') return { from, until: event.from, names: [event.payload.name] };
+  return null;
+}
+function plannedClears(st, plan) {
+  if (!plan) return [];
+  return futureRecords(st, plan.from, (g, s, n) => plan.names.some(x => x.toLowerCase() === String(n).toLowerCase())).filter(c => !plan.until || c.date < plan.until);
+}
 function applyLocalAdmin(st, cmd, v) {
   const fail = (message, extra) => ({ ok: false, error: extra && extra.error || 'BAD_REQUEST', message, ...extra });
-  st.rosterHistory = sanitizeHistory(st.rosterHistory, st.roster, st.anchor);
-  syncTodayRoster(st);
+  ensureHistory(st);
   if (cmd === 'add') {
     const f = futureFromLocal(v); if (f.err) return f.err;
     const nm = cleanName(v.name);
     if (!nm || nm.includes('|') || isAdminName(nm)) return fail('姓名無法使用');
     if (!GROUPS.includes(v.group) || !SHIFTS.includes(v.shift)) return fail('組別或班別錯誤');
-    if ((rosterOn(f.from, st)[v.group][v.shift] || []).includes(nm)) return fail('名單已有此人');
-    mapHistoryFrom(st, f.from, roster => { if (!roster[v.group][v.shift].includes(nm)) roster[v.group][v.shift].push(nm); return roster; });
+    if (findPlace(rosterOn(f.from, st), nm)) return fail('名單已有此人');
+    st.rosterEvents.push(makeEvent(st, f.from, 'add', { name: nm, group: v.group, shift: v.shift }));
+    commitEvents(st);
   } else if (cmd === 'remove') {
     const f = futureFromLocal(v); if (f.err) return f.err;
     const p = parseId(v.id);
-    const conflicts = futureRecords(st, f.from, (g, s, n) => n === p.name);
-    if (conflicts.length && v.records !== 'keep' && v.records !== 'drop') return fail('生效日之後已有請假或加班紀錄，請先決定如何處理', { error: 'RECORD_CONFLICT', conflicts });
-    if (v.records === 'drop') dropLocalRecords(st, f.from, n => n === p.name);
-    mapHistoryFrom(st, f.from, roster => { roster[p.group][p.shift] = roster[p.group][p.shift].filter(n => n !== p.name); return roster; });
+    if (!findPlace(rosterOn(f.from, st), p.name)) return fail('找不到這位組員');
+    const rmPlan = clearPlan(st, 'remove', { id: v.id, from: f.from });
+    st.rosterEvents.push(makeEvent(st, f.from, 'remove', { name: p.name }));
+    commitEvents(st);
+    if (rmPlan) clearPeopleRecords(st, rmPlan.from, rmPlan.names);
   } else if (cmd === 'move') {
     const f = futureFromLocal(v); if (f.err) return f.err;
     const p = parseId(v.id);
     if (!GROUPS.includes(v.group) || !SHIFTS.includes(v.shift)) return fail('組別或班別錯誤');
-    if (p.group === v.group && p.shift === v.shift) return fail('組別與班別沒有變更');
-    if ((rosterOn(f.from, st)[v.group][v.shift] || []).includes(p.name)) return fail('目標班別已有同名人員');
-    const conflicts = futureRecords(st, f.from, (g, s, n) => n === p.name);
-    if (conflicts.length && v.records !== 'keep' && v.records !== 'move') return fail('生效日之後已有請假或加班紀錄，請先決定如何處理', { error: 'RECORD_CONFLICT', conflicts });
-    if (v.records === 'move') moveLocalPersonRecords(st, f.from, p, v.group, v.shift);
-    mapHistoryFrom(st, f.from, roster => {
-      for (const g of GROUPS) for (const s of SHIFTS) roster[g][s] = roster[g][s].filter(n => n !== p.name);
-      roster[v.group][v.shift].push(p.name);
-      return roster;
-    });
+    const here = findPlace(rosterOn(f.from, st), p.name);
+    if (!here) return fail('找不到這位組員');
+    if (here.group === v.group && here.shift === v.shift) return fail('組別與班別沒有變更');
+    const mvPlan = clearPlan(st, 'move', { id: v.id, from: f.from });
+    st.rosterEvents.push(makeEvent(st, f.from, 'move', { name: p.name, group: v.group, shift: v.shift, fromGroup: here.group, fromShift: here.shift }));
+    commitEvents(st);
+    if (mvPlan) clearPeopleRecords(st, mvPlan.from, mvPlan.names);
   } else if (cmd === 'dnSwap') {
     const f = futureFromLocal(v); if (f.err) return f.err;
     if (!GROUPS.includes(v.group)) return fail('組別錯誤');
-    const conflicts = futureRecords(st, f.from, g => g === v.group);
-    if (conflicts.length && v.records !== 'keep' && v.records !== 'move') return fail('生效日之後已有請假或加班紀錄，請先決定如何處理', { error: 'RECORD_CONFLICT', conflicts });
-    if (v.records === 'move') swapLocalGroupRecords(st, f.from, v.group);
-    const before = cloneRoster(rosterOn(f.from, st)), movers = {};
-    for (const s of SHIFTS) for (const n of before[v.group][s]) movers[n] = DN_SWAP[s];
-    mapHistoryFrom(st, f.from, roster => {
-      for (const s of SHIFTS) roster[v.group][s] = roster[v.group][s].filter(n => !movers[n]);
-      for (const n of Object.keys(movers)) if (!roster[v.group][movers[n]].includes(n)) roster[v.group][movers[n]].push(n);
-      return roster;
-    });
+    const swPlan = clearPlan(st, 'dnSwap', { group: v.group, from: f.from });
+    st.rosterEvents.push(makeEvent(st, f.from, 'swap', { group: v.group }));
+    commitEvents(st);
+    if (swPlan) clearPeopleRecords(st, swPlan.from, swPlan.names);
+  } else if (cmd === 'updateEvent' || cmd === 'cancelEvent') {
+    const ev = (st.rosterEvents || []).find(e => e.id === v.id);
+    if (!ev) return fail('找不到這筆異動');
+    if (ev.from <= taipeiNow().iso) return fail('只能修改或取消尚未生效的異動');
+    if (cmd === 'cancelEvent') {
+      st.rosterEvents = st.rosterEvents.filter(e => e.id !== ev.id);
+      commitEvents(st);
+    } else {
+      const f = futureFromLocal({ from: v.from || ev.from });
+      if (f.err) return f.err;
+      if (v.group && !GROUPS.includes(v.group)) return fail('組別或班別錯誤');
+      if (v.shift && !SHIFTS.includes(v.shift)) return fail('組別或班別錯誤');
+      const contentChanged = (v.group && v.group !== ev.payload.group) || (v.shift && v.shift !== ev.payload.shift) || (v.name && cleanName(v.name) !== ev.payload.name) || (v.anchor && v.anchor !== ev.payload.anchor);
+      if (f.from !== ev.from && contentChanged) return fail('一次只能改日期或只能改內容');
+      const plan = clearPlan(st, 'updateEvent', { from: f.from }, ev);
+      st.rosterEvents = st.rosterEvents.filter(e => e.id !== ev.id);
+      if (v.group) ev.payload.group = v.group;
+      if (v.shift) ev.payload.shift = v.shift;
+      ev.from = f.from;
+      st.rosterEvents.push(ev);
+      commitEvents(st);
+      if (plan) clearPeopleRecords(st, plan.from, plan.names, plan.until);
+    }
   } else if (cmd === 'settings') {
     if (/^\d{4}-\d{2}-\d{2}$/.test(v.anchor) && v.anchor !== st.anchor) {
       const f = futureFromLocal(v); if (f.err) return f.err;
-      mapHistoryFrom(st, f.from, roster => roster);
-      for (const ver of st.rosterHistory) if (ver.from >= f.from) ver.anchor = v.anchor;
-      syncTodayRoster(st);
+      st.rosterEvents.push(makeEvent(st, f.from, 'anchor', { anchor: v.anchor }));
+      commitEvents(st);
     }
     for (const g of GROUPS) {
       const n = Math.floor(Number(v.baselines && v.baselines[g]));
@@ -1737,136 +1910,210 @@ function applyLocalAdmin(st, cmd, v) {
   } else if (cmd === 'import') {
     const f = futureFromLocal(v); if (f.err) return f.err;
     if (!v.roster || !v.months) return fail('備份格式錯誤');
-    mapHistoryFrom(st, f.from, () => cloneRoster(v.roster));
-    if (/^\d{4}-\d{2}-\d{2}$/.test(v.anchor)) for (const ver of st.rosterHistory) if (ver.from >= f.from) ver.anchor = v.anchor;
-    syncTodayRoster(st);
+    st.rosterEvents = (st.rosterEvents || []).filter(e => e.from < f.from);
+    st.rosterEvents.push(makeEvent(st, f.from, 'replace', { roster: cloneRoster(v.roster), anchor: /^\d{4}-\d{2}-\d{2}$/.test(v.anchor) ? v.anchor : anchorOn(f.from, st) }));
+    commitEvents(st);
   }
   return { ok: true };
 }
-function dropLocalRecords(st, from, match) {
-  for (const mk of Object.keys(st.months || {})) for (const g of GROUPS) for (const d of Object.keys(st.months[mk][g] || {})) {
-    if (dateOf(mk, d) < from) continue;
-    const rec = st.months[mk][g][d];
-    for (const s of SHIFTS) {
-      if (rec.leave && rec.leave[s]) rec.leave[s] = rec.leave[s].filter(n => !match(n));
-      if (rec.ot && rec.ot[s]) rec.ot[s] = rec.ot[s].filter(n => !match(n));
-    }
-  }
+function eventLabel(ev) {
+  const p = ev.payload || {};
+  if (ev.type === 'add') return '新增 ' + p.name + ' → ' + p.group + ' ' + p.shift;
+  if (ev.type === 'remove') return '移除 ' + p.name;
+  if (ev.type === 'move') return '調整 ' + p.name + ' → ' + p.group + ' ' + p.shift;
+  if (ev.type === 'swap') return p.group + ' 日夜切換';
+  if (ev.type === 'anchor') return '基準日改為 ' + p.anchor;
+  if (ev.type === 'replace') return '整份名單更換';
+  return ev.type;
 }
-function moveLocalPersonRecords(st, from, person, group, shift) {
-  for (const mk of Object.keys(st.months || {})) {
-    const days = st.months[mk][person.group] || {};
-    for (const d of Object.keys(days)) {
-      if (dateOf(mk, d) < from) continue;
-      const rec = days[d];
-      for (const kind of ['leave', 'ot']) {
-        const arr = rec[kind] && rec[kind][person.shift];
-        if (!arr || !arr.includes(person.name)) continue;
-        rec[kind][person.shift] = arr.filter(n => n !== person.name);
-        const destG = st.months[mk][group] || (st.months[mk][group] = {});
-        const dest = destG[d] || (destG[d] = { leave: {}, ot: {} });
-        dest[kind] = dest[kind] || {};
-        dest[kind][shift] = [...new Set([...(dest[kind][shift] || []), person.name])];
-      }
-    }
-  }
+function addMonthsIso(iso, n) {
+  const d = new Date(Date.parse(iso + 'T00:00:00Z'));
+  d.setUTCMonth(d.getUTCMonth() + n);
+  return d.toISOString().slice(0, 10);
 }
-function swapLocalGroupRecords(st, from, group) {
-  for (const mk of Object.keys(st.months || {})) for (const d of Object.keys((st.months[mk][group]) || {})) {
-    if (dateOf(mk, d) < from) continue;
-    const rec = st.months[mk][group][d];
-    for (const kind of ['leave', 'ot', 'cover', 'draw']) {
-      if (!rec[kind]) continue;
-      const next = {};
-      for (const s of SHIFTS) if (rec[kind][s]) next[DN_SWAP[s]] = rec[kind][s];
-      rec[kind] = next;
-    }
-  }
+function suggestedSwapFrom(group) {
+  const last = (state.rosterEvents || []).filter(e => e.type === 'swap' && e.payload && e.payload.group === group).map(e => e.from).sort().pop();
+  let next = last ? addMonthsIso(last, 4) : tomorrowIso();
+  while (next <= taipeiNow().iso) next = addMonthsIso(next, 4);
+  return next;
 }
-function showConflicts(box, conflicts, onKeep, onMove) {
+function previewLeaders(roster, leaders) {
+  const kept = { DA: '', DB: '', NA: '', NB: '' }, movers = [], conflicts = [];
+  for (const s of SHIFTS) {
+    const id = leaders[s];
+    if (!id) continue;
+    const p = parseId(id);
+    if (p.shift === s && (roster[p.group][s] || []).includes(p.name)) kept[s] = id;
+    else movers.push({ name: p.name, from: s });
+  }
+  for (const m of movers) {
+    const place = findPlace(roster, m.name);
+    if (!place) continue;
+    const nid = accountId(place.group, place.shift, place.name);
+    if (kept[place.shift] && kept[place.shift] !== nid) conflicts.push({ shift: place.shift, kept: kept[place.shift], moved: nid, name: m.name });
+    else kept[place.shift] = nid;
+  }
+  return { leaders: kept, conflicts };
+}
+let admOpenId = '', admDraft = null, admEditEvent = '';
+function editScheduledEvent(ev) {
+  admEditEvent = ev.id;
+  admOpenId = (ev.payload && ev.payload.name) || '';
+  renderAdmin();
+}
+function showPreview(draft) {
+  admDraft = draft;
+  const box = $('admPreview');
+  const from = draft.value.from || $('admFrom').value;
+  const clone = JSON.parse(JSON.stringify(state));
+  const applied = applyLocalAdmin(clone, draft.cmd, { ...draft.value });
+  if (!applied.ok) { toast('※ ' + applied.message); admDraft = null; box.hidden = true; return; }
+  const roster = rosterOn(from, clone);
+  const plan = clearPlan(state, draft.cmd, { ...draft.value, from }, draft.event);
+  const records = plannedClears(state, plan);
+  const clears = !!plan;
+  const leaders = previewLeaders(roster, (adminInfo && adminInfo.leaders) || {});
+  const actions = el('div', { class: 'adm-tools' }, [
+    el('button', { type: 'button', class: 'btn primary', id: 'admPreviewOk', text: '確認儲存', onclick: () => confirmPreview() }),
+    el('button', { type: 'button', class: 'btn quiet', text: '返回', onclick: () => { admDraft = null; box.hidden = true; } })
+  ]);
   box.hidden = false;
-  box.replaceChildren(
-    el('p', { class: 'hint', text: '生效日之後已有這些請假或加班紀錄。請選擇保留原紀錄，或一併改到新班別。系統不會自行搬移或刪除。' }),
-    el('ul', { class: 'conflict-list' }, conflicts.map(c => el('li', { text: c.date + '　' + c.group + ' ' + c.shift + '　' + c.name + '　' + c.kind }))),
-    el('div', { class: 'adm-tools' }, [
-      el('button', { type: 'button', class: 'btn', text: '保留原紀錄並套用', onclick: onKeep }),
-      el('button', { type: 'button', class: 'btn primary', text: '紀錄改到新班別', onclick: onMove })
-    ])
-  );
+  box.replaceChildren(...[
+    el('h3', { class: 'adm-h', text: '確認：' + draft.title }),
+    actions,
+    el('p', { class: 'hint', text: '生效日 ' + from + ' 當天名單' }),
+    el('div', { class: 'adm-list' }, GROUPS.map(g => el('div', { class: 'adm-group' }, [
+      el('b', { text: g }),
+      ...SHIFTS.map(s => el('div', { class: 'hint', text: s + '　' + ((roster[g][s] || []).join('、') || '（無人）') }))
+    ]))),
+    draft.cmd === 'cancelEvent' ? el('p', { class: 'hint', text: '取消異動不會恢復已經清空的請假、加班或代班。' }) : null,
+    clears ? (records.length ? el('ul', { class: 'conflict-list' }, records.map(c => el('li', { text: '將清空 ' + c.date + '　' + c.name + '　' + c.kind }))) : el('p', { class: 'hint', text: '沒有需要清空的請假或加班。' })) : null,
+    clears ? el('p', { class: 'hint', text: '清空後須由本人依新班別重新登記，之後取消也不會恢復。' }) : null,
+    el('p', { class: 'hint', text: '組長：' + SHIFTS.map(s => s + ' ' + (leaders.leaders[s] ? parseId(leaders.leaders[s]).name : '未指派')).join('　') }),
+    ...(leaders.conflicts.length ? [el('p', { class: 'hint', text: '組長衝突：' + leaders.conflicts.map(c => c.name + ' 調至 ' + c.shift + '，該班已有組長').join('；') })] : [])
+  ].filter(Boolean));
+  box.scrollIntoView({ block: 'start' });
 }
-let moveTarget = null;
-function openMove(p) {
-  moveTarget = p;
-  $('admMoveSec').hidden = false;
-  $('admMoveWho').textContent = p.n + '（目前 ' + p.g + ' ' + p.s + '）';
-  $('admMoveGroup').value = p.g;
-  $('admMoveShift').value = p.s;
-  $('admMoveFrom').min = tomorrowIso();
-  $('admMoveFrom').value = $('admFrom').value || tomorrowIso();
-  $('admMoveConflict').hidden = true;
-}
-async function submitMove(records) {
-  if (!moveTarget) return;
-  const r = await adminCmd('move', { id: moveTarget.id, group: $('admMoveGroup').value, shift: $('admMoveShift').value, from: $('admMoveFrom').value, records });
-  if (r && r.error === 'RECORD_CONFLICT') {
-    showConflicts($('admMoveConflict'), r.conflicts || [], () => submitMove('keep'), () => submitMove('move'));
-    return;
+async function confirmPreview() {
+  if (!admDraft) return;
+  const r = await adminCmd(admDraft.cmd, admDraft.value);
+  if (r && r.ok) {
+    if (admDraft.cmd === 'add') $('admName').value = '';
+    toast('✓ ' + admDraft.done); admDraft = null; admOpenId = ''; admEditEvent = ''; $('admPreview').hidden = true; renderAdmin();
   }
-  if (r && r.ok) { $('admMoveSec').hidden = true; toast('✓ 已排定調整 ' + moveTarget.n); }
 }
-async function submitRemove(p, records) {
-  if (!records && !await ask('自 ' + $('admFrom').value + ' 起從名單移除「' + p.n + '」？今天與過去不變。')) return;
-  const r = await adminCmd('remove', { id: p.id, from: $('admFrom').value, records });
-  if (r && r.error === 'RECORD_CONFLICT') {
-    showConflicts($('admSwapConflict'), r.conflicts || [], () => submitRemove(p, 'keep'), () => submitRemove(p, 'drop'));
-    return;
-  }
-  if (r && r.ok) toast('✓ 已排定移除');
-}
-async function submitSwap(records) {
-  const r = await adminCmd('dnSwap', { group: $('admSwapGroup').value, from: $('admSwapFrom').value, records });
-  if (r && r.error === 'RECORD_CONFLICT') {
-    showConflicts($('admSwapConflict'), r.conflicts || [], () => submitSwap('keep'), () => submitSwap('move'));
-    return;
-  }
-  if (r && r.ok) { $('admSwapConflict').hidden = true; toast('✓ 已排定日夜切換'); }
-}
-
 function openAdmin() {
   if (!isAdmin() && !isLeader()) return;
   $('admSearch').value = '';
   if (isAdmin()) $('admInvite').value = adminInfo.invite;
   const min = tomorrowIso();
-  for (const id of ['admFrom', 'admMoveFrom', 'admSwapFrom']) { $(id).min = min; if (!$(id).value || $(id).value < min) $(id).value = min; }
-  $('admMoveSec').hidden = true;
-  $('admSwapConflict').hidden = true;
+  $('admFrom').min = min;
+  if (!$('admFrom').value || $('admFrom').value < min) $('admFrom').value = min;
+  admOpenId = ''; admDraft = null; admEditEvent = '';
+  delete $('admFrom').dataset.touched;
+  $('admPreview').hidden = true;
   renderAdmin();
   $('adminDlg').showModal();
 }
 function renderAdmin() {
-  const people = GROUPS.flatMap(g => SHIFTS.flatMap(s => state.roster[g][s].map(n => ({ id: accountId(g, s, n), g, s, n }))));
-  const info = isAdmin() ? adminInfo : { leaders: {}, pins: [] };
+  const from = ($('admFrom') && $('admFrom').value) || tomorrowIso();
+  const viewRoster = isAdmin() ? rosterOn(from) : state.roster;
+  const people = GROUPS.flatMap(g => SHIFTS.flatMap(s => (viewRoster[g][s] || []).map(n => ({ id: accountId(g, s, n), g, s, n }))));
+  const info = isAdmin() ? (adminInfo || { leaders: {}, pins: [] }) : { leaders: {}, pins: [] };
+  if (isAdmin()) {
+    const events = (state.rosterEvents || []).filter(e => e.from > taipeiNow().iso).sort(eventCmp);
+    const groups = [];
+    for (const ev of events) {
+      if (!groups.length || groups[groups.length - 1].from !== ev.from) groups.push({ from: ev.from, items: [] });
+      groups[groups.length - 1].items.push(ev);
+    }
+    $('admEvents').replaceChildren(...(groups.length ? groups.map(g => el('div', {}, [
+      el('div', { class: 'field-lbl', text: g.from }),
+      ...g.items.map(ev => el('div', { class: 'adm-event' + (admEditEvent === ev.id ? ' open' : ''), 'data-event': ev.id }, [
+        el('b', { text: eventLabel(ev) }),
+        el('button', { type: 'button', text: '改日期', onclick: () => {
+          const next = $('admFrom').value;
+          showPreview({ cmd: 'updateEvent', value: { id: ev.id, from: next }, event: ev, title: '改日期：' + eventLabel(ev), done: '已更新異動日期', recordsDrop: ev.type === 'remove', name: ev.payload && ev.payload.name });
+        } }),
+        ev.type === 'move' || ev.type === 'add' || ev.type === 'swap' || ev.type === 'anchor' ? el('button', { type: 'button', text: '修改', onclick: () => editScheduledEvent(ev) }) : null,
+        el('button', { type: 'button', class: 'danger', text: '取消', onclick: () => showPreview({ cmd: 'cancelEvent', value: { id: ev.id, from: ev.from }, event: ev, title: '取消：' + eventLabel(ev), done: '已取消異動', name: ev.payload && ev.payload.name }) }),
+        admEditEvent === ev.id && (ev.type === 'move' || ev.type === 'add') ? el('div', { class: 'adm-edit' }, [
+          el('label', {}, [el('span', { class: 'field-lbl', text: '組別' }), el('select', { id: 'admEventGroup' }, GROUPS.map(x => el('option', { value: x, text: x })))]),
+          el('label', {}, [el('span', { class: 'field-lbl', text: '班別' }), el('select', { id: 'admEventShift' }, SHIFTS.map(x => el('option', { value: x, text: x })))]),
+          el('button', { type: 'button', class: 'primary', text: '套用', onclick: () => showPreview({ cmd: 'updateEvent', value: { id: ev.id, from: ev.from, group: $('admEventGroup').value, shift: $('admEventShift').value }, event: ev, title: '修改：' + eventLabel(ev), done: '已更新異動', name: ev.payload && ev.payload.name }) })
+        ]) : null,
+        admEditEvent === ev.id && ev.type === 'swap' ? el('div', { class: 'adm-edit' }, [
+          el('button', { type: 'button', class: 'primary', text: '套用', onclick: () => showPreview({ cmd: 'updateEvent', value: { id: ev.id, from: ev.from, group: ev.payload.group }, event: ev, title: '修改：' + eventLabel(ev), done: '已更新異動' }) })
+        ]) : null
+      ]))
+    ])) : [el('p', { class: 'hint', text: '目前沒有已排定的異動。' })]));
+    $('admSwaps').replaceChildren(...GROUPS.map(g => {
+      const sug = suggestedSwapFrom(g);
+      return el('div', { class: 'adm-swap' }, [
+        el('b', { text: g }),
+        el('span', { class: 'hint', text: '建議 ' + sug }),
+        el('button', { type: 'button', 'data-swap': g, text: '日夜切換', onclick: () => {
+          if (!$('admFrom').dataset.touched) $('admFrom').value = sug < tomorrowIso() ? tomorrowIso() : sug;
+          showPreview({ cmd: 'dnSwap', value: { group: g, from: $('admFrom').value }, title: g + ' 日夜切換', done: '已排定日夜切換' });
+        } })
+      ]);
+    }));
+    const live = previewLeaders(state.roster, info.leaders || {});
+    const conflicts = [...(info.leaderConflicts || []), ...live.conflicts];
+    $('admLeaderNote').hidden = !conflicts.length;
+    $('admLeaderNote').replaceChildren(el('p', { class: 'hint', text: conflicts.length ? '組長衝突：' + conflicts.map(c => (c.name || '') + ' → ' + c.shift).join('；') : '' }));
+  }
+  const todayPeople = GROUPS.flatMap(g => SHIFTS.flatMap(s => state.roster[g][s].map(n => ({ id: accountId(g, s, n), g, s, n }))));
   $('admLeaders').replaceChildren(...SHIFTS.map(s => {
     const sel = el('select', { 'data-leader': s, onchange: async e => { if (await adminCmd('leader', { shift: s, id: e.target.value })) toast('✓ 已更新 ' + s + ' 組長'); } },
-      [el('option', { value: '', text: '未指派' }), ...people.filter(p => p.s === s).map(p => el('option', { value: p.id, text: p.n + '（' + p.g + '）' }))]);
+      [el('option', { value: '', text: '未指派' }), ...todayPeople.filter(p => p.s === s).map(p => el('option', { value: p.id, text: p.n + '（' + p.g + '）' }))]);
     sel.value = info.leaders[s] || '';
     return el('label', {}, [el('span', { class: 'field-lbl', text: s + ' 組長' }), sel]);
   }));
   const q = $('admSearch').value.trim().toLowerCase();
   const mine = people.filter(p => isAdmin() || (canManage({ shift: p.s }) && p.id !== user.id));
   const list = mine.filter(p => !q || (p.n + ' ' + p.g + ' ' + p.s).toLowerCase().includes(q));
-  $('admCount').textContent = '人員 ' + mine.length;
-  $('admList').replaceChildren(...list.map(p => {
-    const hasPin = info.pins.includes(p.id);
-    return el('div', { class: 'adm-row', 'data-id': p.id }, [
-      el('div', { class: 'adm-who' }, [el('b', { text: p.n }), el('small', { text: p.g + ' · ' + p.s + (info.leaders[p.s] === p.id ? '・組長' : '') + (hasPin || !isAdmin() ? '' : '・未設 PIN') })]),
-      el('button', { type: 'button', 'data-act': 'act', text: isAdmin() ? '代登記' : '排班', onclick: () => actAs(p.id) }),
-      state.rules && el('button', { type: 'button', 'data-act': 'note', text: '標註', onclick: () => openNote(p.id) }),
-      isAdmin() && el('button', { type: 'button', 'data-act': 'reset', text: '重設 PIN', disabled: !hasPin, onclick: async () => { if (await ask('重設「' + p.n + '」的 PIN？下次登入需重新設定。') && await adminCmd('resetPin', { id: p.id })) toast('✓ 已重設 PIN'); } }),
-      isAdmin() && el('button', { type: 'button', 'data-act': 'move', text: '調整', onclick: () => openMove(p) }),
-      isAdmin() && el('button', { type: 'button', 'data-act': 'remove', class: 'danger', text: '移除', onclick: () => submitRemove(p) })
-    ]);
-  }));
+  $('admCount').textContent = '人員 ' + mine.length + (isAdmin() ? '（' + from + '）' : '');
+  $('admList').replaceChildren(...GROUPS.map(g => el('section', { class: 'adm-group' }, [
+    el('h3', { class: 'adm-h', text: g }),
+    ...SHIFTS.map(s => {
+      const rows = list.filter(p => p.g === g && p.s === s);
+      if (!rows.length) return null;
+      return el('div', { class: 'adm-shift' }, [
+        el('h4', { text: s }),
+        ...rows.map(p => {
+          const hasPin = info.pins.includes(p.id);
+          const open = admOpenId === p.n;
+          return el('div', { class: 'adm-row' + (open ? ' open' : ''), 'data-id': p.id }, [
+            el('button', { type: 'button', class: 'adm-who', 'data-person': p.n, onclick: () => { if (!isAdmin()) return; admOpenId = open ? '' : p.n; renderAdmin(); } }, [
+              el('b', { text: p.n }),
+              el('small', { text: p.g + ' · ' + p.s + (info.leaders[p.s] === p.id ? '・組長' : '') + (hasPin || !isAdmin() ? '' : '・未設 PIN') })
+            ]),
+            el('button', { type: 'button', 'data-act': 'act', text: isAdmin() ? '代登記' : '排班', onclick: () => actAs(p.id) }),
+            state.rules && el('button', { type: 'button', 'data-act': 'note', text: '標註', onclick: () => openNote(p.id) }),
+            isAdmin() && el('button', { type: 'button', 'data-act': 'reset', text: '重設 PIN', disabled: !hasPin, onclick: async () => { if (await ask('重設「' + p.n + '」的 PIN？下次登入需重新設定。') && await adminCmd('resetPin', { id: p.id })) toast('✓ 已重設 PIN'); } }),
+            open && isAdmin() ? el('div', { class: 'adm-edit' }, [
+              el('label', {}, [el('span', { class: 'field-lbl', text: '組別' }), el('select', { id: 'admEditGroup' }, GROUPS.map(x => el('option', { value: x, text: x })))]),
+              el('label', {}, [el('span', { class: 'field-lbl', text: '班別' }), el('select', { id: 'admEditShift' }, SHIFTS.map(x => el('option', { value: x, text: x })))]),
+              el('button', { type: 'button', class: 'primary', text: '套用', onclick: () => {
+                const group = $('admEditGroup').value, shift = $('admEditShift').value;
+                if (group === p.g && shift === p.s) return toast('※ 組別與班別沒有變更');
+                const editing = (state.rosterEvents || []).find(e => e.id === admEditEvent);
+                if (editing) showPreview({ cmd: 'updateEvent', value: { id: editing.id, from: editing.from, group, shift }, event: editing, title: '修改：' + eventLabel(editing), done: '已更新異動', name: p.n });
+                else showPreview({ cmd: 'move', value: { id: p.id, group, shift, from: $('admFrom').value }, title: '調整 ' + p.n, done: '已排定調整 ' + p.n, name: p.n });
+              } }),
+              el('button', { type: 'button', class: 'danger', 'data-act': 'remove', text: '移除', onclick: () => showPreview({ cmd: 'remove', value: { id: p.id, from: $('admFrom').value }, title: '移除 ' + p.n, done: '已排定移除', recordsDrop: true, name: p.n }) })
+            ]) : null
+          ]);
+        })
+      ]);
+    })
+  ])));
+  if (admOpenId && $('admEditGroup')) { const p = people.find(x => x.n === admOpenId); if (p) { $('admEditGroup').value = p.g; $('admEditShift').value = p.s; } }
+  if (admEditEvent && $('admEventGroup')) {
+    const ev = (state.rosterEvents || []).find(e => e.id === admEditEvent);
+    if (ev && ev.payload) { $('admEventGroup').value = ev.payload.group || 'Recipe'; $('admEventShift').value = ev.payload.shift || 'DA'; }
+  }
 }
 
 /* ===================== Records & Staffing ===================== */
@@ -3581,13 +3828,12 @@ on('authDlg', 'cancel', e => e.preventDefault());
 on('authDlg', 'close', () => { if (document.body.classList.contains('locked')) $('authDlg').showModal(); });
 on('pinForm', 'submit', onPinSubmit);
 on('admSearch', 'input', renderAdmin);
-on('btnMoveCancel', 'click', () => { $('admMoveSec').hidden = true; $('admMoveConflict').hidden = true; });
-on('btnMovePerson', 'click', () => submitMove());
-on('btnDnSwap', 'click', () => submitSwap());
-on('admAddForm', 'submit', async e => {
+on('admFrom', 'change', () => { $('admFrom').dataset.touched = '1'; renderAdmin(); });
+on('admAddForm', 'submit', e => {
   e.preventDefault();
   const name = cleanName($('admName').value);
-  if (name && (await adminCmd('add', { name, group: $('admGroup').value, shift: $('admShift').value, from: $('admFrom').value }))?.ok) { $('admName').value = ''; toast('✓ 已排定新增 ' + name); }
+  if (!name) return;
+  showPreview({ cmd: 'add', value: { name, group: $('admGroup').value, shift: $('admShift').value, from: $('admFrom').value }, title: '新增 ' + name, done: '已排定新增 ' + name });
 });
 on('admInviteForm', 'submit', async e => {
   e.preventDefault();
