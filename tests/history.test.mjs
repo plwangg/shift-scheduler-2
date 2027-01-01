@@ -275,6 +275,30 @@ await test('cancel preview keeps a back button and lists swap records', async ()
   });
 });
 
+await test('editing a scheduled add keeps that event date', async () => {
+  await withPage(async (page, origin) => {
+    await loginAdmin(page, origin);
+    const dates = await page.evaluate(() => {
+      const t = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Taipei', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
+      const add = n => new Date(Date.parse(t + 'T00:00:00Z') + n * 86400000).toISOString().slice(0, 10);
+      return { eventDay: add(6), otherDay: add(2) };
+    });
+    await applyAdmin(page, 'add', { name: '日期新人', group: 'Recipe', shift: 'DA', from: dates.eventDay });
+    await page.locator('[data-view-btn="people"]').first().click();
+    await page.locator('#btnAdmin').click();
+    await page.locator('#admFrom').fill(dates.otherDay);
+    await page.locator('#admFrom').dispatchEvent('change');
+    const row = page.locator('#admEvents .adm-event', { hasText: '日期新人' });
+    await row.getByRole('button', { name: '修改' }).click();
+    await row.locator('select').nth(1).selectOption('DB');
+    await row.getByRole('button', { name: '套用' }).click();
+    await confirmAdminPreview(page);
+    const ev = await page.evaluate(() => (JSON.parse(localStorage.getItem('shift2.demo.state')).rosterEvents || []).find(e => e.type === 'add' && e.payload.name === '日期新人'));
+    assert(ev && ev.payload.shift === 'DB', 'shift was not updated');
+    assert(ev.from === dates.eventDay, 'edit changed the event date to ' + (ev && ev.from));
+  });
+});
+
 await test('today records stay read-only in the day sheet', async () => {
   await withPage(async (page, origin) => {
     await loginAdmin(page, origin);
