@@ -30,6 +30,15 @@ async function withPage(fn) {
   finally { await browser.close(); server.close(); }
 }
 
+async function confirmAdminPreview(page) {
+  const preview = page.locator('#admPreview');
+  await preview.waitFor({ state: 'visible' });
+  const keep = preview.getByRole('button', { name: '保留原紀錄並套用' });
+  if (await keep.isVisible().catch(() => false)) await keep.click();
+  else await preview.getByRole('button', { name: '確認儲存' }).click();
+  await preview.waitFor({ state: 'hidden' });
+}
+
 async function loginAdmin(page, origin) {
   await page.goto(origin + '/?demo=1');
   await page.waitForSelector('#authForm');
@@ -75,48 +84,43 @@ async function applyAdmin(page, cmd, value) {
   await page.locator('[data-view-btn="people"]').first().click();
   if (cmd === 'add') {
     await page.locator('#btnAdmin').click();
+    await page.locator('#admFrom').fill(value.from);
     await page.locator('#admName').fill(value.name);
     await page.locator('#admGroup').selectOption(value.group);
     await page.locator('#admShift').selectOption(value.shift);
-    await page.locator('#admFrom').fill(value.from);
     await page.locator('#admAddForm button[type=submit]').click();
+    await confirmAdminPreview(page);
     if (await page.locator('#adminDlg').evaluate(el => el.open)) await page.locator('#btnCloseAdmin').click();
   } else if (cmd === 'dnSwap') {
     await page.locator('#btnAdmin').click();
-    await page.locator('#admSwapGroup').selectOption(value.group);
-    await page.locator('#admSwapFrom').fill(value.from);
-    await page.locator('#btnDnSwap').click();
-    const conflict = page.locator('#admSwapConflict');
-    if (await conflict.isVisible().catch(() => false)) {
-      await conflict.getByRole('button', { name: '保留原紀錄並套用' }).click();
-    }
+    await page.locator('#admFrom').fill(value.from);
+    await page.locator('#admFrom').dispatchEvent('change');
+    await page.locator('[data-swap="' + value.group + '"]').click();
+    await confirmAdminPreview(page);
     if (await page.locator('#adminDlg').evaluate(el => el.open)) await page.locator('#btnCloseAdmin').click();
   } else {
     await page.evaluate(({ cmd, value }) => {
       const key = 'shift2.demo.state';
       const st = JSON.parse(localStorage.getItem(key));
-      // Practice mode stores the normalized state; re-apply through the page by writing history the UI will load.
       window.__pendingAdmin = { cmd, value, st };
     }, { cmd, value });
     if (cmd !== 'settings') await page.locator('#btnAdmin').click();
     if (cmd === 'remove') {
       await page.locator('#admFrom').fill(value.from);
-      page.once('dialog', () => {});
+      await page.locator('#admFrom').dispatchEvent('change');
       const row = page.locator('.adm-row[data-id="' + value.id + '"]');
-      await row.getByRole('button', { name: '移除' }).click();
-      const ask = page.locator('#askDlg');
-      if (await ask.evaluate(el => el.open).catch(() => false)) await page.locator('#askOk').click();
-      const conflict = page.locator('#admSwapConflict');
-      if (await conflict.isVisible().catch(() => false)) await conflict.getByRole('button', { name: '保留原紀錄並套用' }).click();
+      await row.locator('[data-person]').click();
+      await page.locator('.adm-row.open').getByRole('button', { name: '移除' }).click();
+      await confirmAdminPreview(page);
     } else if (cmd === 'move') {
+      await page.locator('#admFrom').fill(value.from);
+      await page.locator('#admFrom').dispatchEvent('change');
       const row = page.locator('.adm-row[data-id="' + value.id + '"]');
-      await row.getByRole('button', { name: '調整' }).click();
-      await page.locator('#admMoveGroup').selectOption(value.group);
-      await page.locator('#admMoveShift').selectOption(value.shift);
-      await page.locator('#admMoveFrom').fill(value.from);
-      await page.locator('#btnMovePerson').click();
-      const conflict = page.locator('#admMoveConflict');
-      if (await conflict.isVisible().catch(() => false)) await conflict.getByRole('button', { name: '保留原紀錄並套用' }).click();
+      await row.locator('[data-person]').click();
+      await page.locator('#admEditGroup').selectOption(value.group);
+      await page.locator('#admEditShift').selectOption(value.shift);
+      await page.locator('.adm-row.open').getByRole('button', { name: '套用' }).click();
+      await confirmAdminPreview(page);
     } else if (cmd === 'settings') {
       if (await page.locator('#adminDlg').evaluate(el => el.open).catch(() => false)) await page.locator('#btnCloseAdmin').click();
       await page.locator('#btnMenu').click();

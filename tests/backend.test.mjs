@@ -340,6 +340,11 @@ await test('future roster change does not alter today roster field', async () =>
   assert(r.data.anchor === before.data.anchor, 'today anchor changed');
   const future = ctx.rosterOn_(ctx.v2Load_(ctx.SpreadsheetApp.openById()), from);
   assert(future.Recipe.DA.includes('蔡承恩'), 'future swap missing');
+  const memberTok = session(ctx, 'Recipe|DA|張家豪');
+  const memberPull = ctx.v2_(ctx.SpreadsheetApp.openById(), { action: 'v2.pull', token: memberTok });
+  assert(memberPull.ok, memberPull.message);
+  const memberFuture = (memberPull.data.rosterHistory || []).find(v => v.from === from);
+  assert(memberFuture && memberFuture.roster.Recipe.DA.includes('蔡承恩'), 'member pull lost future history');
 });
 
 function admin(ctx, token, cmd, value) {

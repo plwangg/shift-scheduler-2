@@ -191,10 +191,8 @@ function load_(ss, req) {
     }
     var state = readSnapshot_(ss);
     if (state.rosterHistory && state.rosterHistory.length) {
-      state.rosterHistory = sanitizeHistory_(state.rosterHistory);
-      var todayRoster = state.rosterHistory[0];
-      for (var hi = 1; hi < state.rosterHistory.length; hi++) if (state.rosterHistory[hi].from <= today_()) todayRoster = state.rosterHistory[hi];
-      state.roster = sanitizeRoster_(todayRoster.roster);
+      ensureHistory_(state);
+      state.roster = sanitizeRoster_(state.roster);
     }
     var settings = effectiveSettings_(state, readSettingsRows_(ss).map);
     var version = state.version;
@@ -500,6 +498,7 @@ function readSnapshot_(ss) {
   st.version = Number(obj.version) || 0;
   st.roster = sanitizeRoster_(obj.roster);
   st.rosterHistory = Array.isArray(obj.rosterHistory) ? obj.rosterHistory : [];
+  st.rosterEvents = Array.isArray(obj.rosterEvents) ? obj.rosterEvents : undefined;
   st.rosterMeta = obj.rosterMeta && typeof obj.rosterMeta === 'object' ? obj.rosterMeta : {};
   st.settings = obj.settings && typeof obj.settings === 'object' ? obj.settings : {};
   st.months = {};
@@ -515,7 +514,7 @@ function writeSnapshot_(ss, state) {
   var sh = ss.getSheetByName(SHEET_SNAPSHOT) || ss.insertSheet(SHEET_SNAPSHOT);
   var payload = {
     schema: SNAPSHOT_SCHEMA, version: state.version,
-    roster: state.roster, rosterHistory: state.rosterHistory || [], rosterMeta: state.rosterMeta, settings: state.settings,
+    roster: state.roster, rosterHistory: state.rosterHistory || [], rosterEvents: state.rosterEvents || [], rosterMeta: state.rosterMeta, settings: state.settings,
     months: state.months, monthMeta: state.monthMeta, auditLog: state.auditLog,
     updatedAt: state.updatedAt, updatedBy: state.updatedBy
   };
@@ -1119,13 +1118,15 @@ function dutyOf_(st, mk, d, shift) {
   return shift.charAt(0) + ab;
 }
 
-/* ---------- 生效日名單 rosterHistory ----------
- * 每一版：{ from:'YYYY-MM-DD', anchor:'YYYY-MM-DD', roster:{組:{班:[姓名]}} }
- * 某日採用 from <= 該日的最後一版。沒有歷史的舊資料視為從最早一天起生效。
+/* ---------- 生效日名單 rosterHistory / rosterEvents ----------
+ * 事件：{ id, from, type: add|remove|move|swap|anchor|replace, payload, createdAt, by }
+ * 今天與過去的歷史版本凍結；未來版本由今天的基準名單加上 from > 今天的事件重算。
+ * 同一天套用順序：replace → add → remove → move → swap → anchor，再依 createdAt、id。
  * st.roster / st.anchor 永遠等於「今天（台北）」那一版，給第一版前端讀。
  */
 var HISTORY_BEGIN = '0001-01-01';
 var DN_SWAP = { DA: 'NA', NA: 'DA', DB: 'NB', NB: 'DB' };
+var EVENT_RANK = { replace: 0, add: 1, remove: 2, move: 3, swap: 4, anchor: 5 };
 
 function cloneRoster_(roster) { return sanitizeRoster_(roster); }
 
@@ -1136,6 +1137,8 @@ function ensureHistory_(st) {
   } else {
     st.rosterHistory = sanitizeHistory_(st.rosterHistory);
   }
+  migrateEvents_(st);
+  rebuildFutureHistory_(st);
   syncTodayRoster_(st);
 }
 
@@ -1247,24 +1250,167 @@ function futureFrom_(v) {
   return { from: from };
 }
 
-function upsertVersion_(st, from, roster, anchor) {
-  ensureHistory_(st);
-  var next = { from: from, anchor: anchor, roster: cloneRoster_(roster) };
-  var hist = st.rosterHistory.filter(function (v) { return v.from !== from; });
-  hist.push(next);
-  st.rosterHistory = sanitizeHistory_(hist);
-}
-
-// 從 from 當日名單改起，之後已排定的版本一併套用同一個人員異動
-function mapHistoryFrom_(st, from, mapRoster) {
-  ensureHistory_(st);
-  var base = versionOn_(st, from);
-  var start = { from: from, anchor: base.anchor, roster: mapRoster(cloneRoster_(base.roster), base) };
-  var later = st.rosterHistory.filter(function (v) { return v.from > from; }).map(function (v) {
-    return { from: v.from, anchor: v.anchor, roster: mapRoster(cloneRoster_(v.roster), v) };
+function sanitizeEvents_(raw) {
+  var out = [];
+  (Array.isArray(raw) ? raw : []).forEach(function (e) {
+    if (!e || parseDate_(e.from) === null || !(String(e.type) in EVENT_RANK)) return;
+    out.push({
+      id: String(e.id || Utilities.getUuid()),
+      from: String(e.from),
+      type: String(e.type),
+      payload: e.payload && typeof e.payload === 'object' ? e.payload : {},
+      createdAt: String(e.createdAt || ''),
+      by: String(e.by || '')
+    });
   });
-  var kept = st.rosterHistory.filter(function (v) { return v.from < from; });
-  st.rosterHistory = sanitizeHistory_(kept.concat([start], later));
+  return out;
+}
+function eventCmp_(a, b) {
+  if (a.from !== b.from) return a.from < b.from ? -1 : 1;
+  if (EVENT_RANK[a.type] !== EVENT_RANK[b.type]) return EVENT_RANK[a.type] - EVENT_RANK[b.type];
+  if (a.createdAt !== b.createdAt) return a.createdAt < b.createdAt ? -1 : 1;
+  return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
+}
+function makeEvent_(from, type, payload, by) {
+  return { id: Utilities.getUuid(), from: from, type: type, payload: payload || {}, createdAt: nowStamp_(), by: by || '' };
+}
+function peopleMap_(roster) {
+  var map = {};
+  GROUPS.forEach(function (g) {
+    SHIFTS.forEach(function (s) {
+      (roster[g][s] || []).forEach(function (n) { map[norm_(n)] = { name: n, group: g, shift: s }; });
+    });
+  });
+  return map;
+}
+function removeName_(roster, name) {
+  var key = norm_(name);
+  GROUPS.forEach(function (g) {
+    SHIFTS.forEach(function (s) {
+      roster[g][s] = (roster[g][s] || []).filter(function (n) { return norm_(n) !== key; });
+    });
+  });
+}
+function applySwap_(roster, g) {
+  if (GROUPS.indexOf(g) < 0) return;
+  var next = { DA: [], DB: [], NA: [], NB: [] };
+  SHIFTS.forEach(function (s) {
+    (roster[g][s] || []).forEach(function (n) { next[DN_SWAP[s]].push(n); });
+  });
+  roster[g] = next;
+}
+function applyEvent_(bag, ev) {
+  var p = ev.payload || {};
+  if (ev.type === 'replace') {
+    bag.roster = cloneRoster_(p.roster);
+    if (parseDate_(p.anchor) !== null) bag.anchor = String(p.anchor);
+  } else if (ev.type === 'add' && p.name && GROUPS.indexOf(p.group) >= 0 && SHIFTS.indexOf(p.shift) >= 0) {
+    if (bag.roster[p.group][p.shift].indexOf(p.name) < 0) bag.roster[p.group][p.shift].push(p.name);
+  } else if (ev.type === 'remove') {
+    removeName_(bag.roster, p.name);
+  } else if (ev.type === 'move' && p.name && GROUPS.indexOf(p.group) >= 0 && SHIFTS.indexOf(p.shift) >= 0) {
+    removeName_(bag.roster, p.name);
+    if (bag.roster[p.group][p.shift].indexOf(p.name) < 0) bag.roster[p.group][p.shift].push(p.name);
+  } else if (ev.type === 'swap') {
+    applySwap_(bag.roster, p.group);
+  } else if (ev.type === 'anchor' && parseDate_(p.anchor) !== null) {
+    bag.anchor = String(p.anchor);
+  }
+}
+function groupSwapped_(prev, next, g) {
+  var a = {}, b = {}, changed = false;
+  SHIFTS.forEach(function (s) {
+    (prev[g][s] || []).forEach(function (n) { a[norm_(n)] = s; });
+    (next[g][s] || []).forEach(function (n) { b[norm_(n)] = s; });
+  });
+  var keys = Object.keys(a);
+  if (keys.length !== Object.keys(b).length) return false;
+  for (var i = 0; i < keys.length; i++) {
+    if (!b[keys[i]]) return false;
+    if (b[keys[i]] !== a[keys[i]]) {
+      if (b[keys[i]] !== DN_SWAP[a[keys[i]]]) return false;
+      changed = true;
+    }
+  }
+  return changed;
+}
+function diffEvents_(prevRoster, prevAnchor, nextRoster, nextAnchor, from, by) {
+  var events = [], work = cloneRoster_(prevRoster);
+  GROUPS.forEach(function (g) {
+    if (!groupSwapped_(work, nextRoster, g)) return;
+    applySwap_(work, g);
+    events.push(makeEvent_(from, 'swap', { group: g, records: 'keep' }, by));
+  });
+  var a = peopleMap_(work), b = peopleMap_(nextRoster);
+  Object.keys(a).forEach(function (k) {
+    if (!b[k]) events.push(makeEvent_(from, 'remove', { name: a[k].name, records: 'keep' }, by));
+    else if (a[k].group !== b[k].group || a[k].shift !== b[k].shift) {
+      events.push(makeEvent_(from, 'move', { name: a[k].name, group: b[k].group, shift: b[k].shift, fromGroup: a[k].group, fromShift: a[k].shift, records: 'keep' }, by));
+    }
+  });
+  Object.keys(b).forEach(function (k) {
+    if (!a[k]) events.push(makeEvent_(from, 'add', { name: b[k].name, group: b[k].group, shift: b[k].shift }, by));
+  });
+  if (String(prevAnchor) !== String(nextAnchor)) events.push(makeEvent_(from, 'anchor', { anchor: String(nextAnchor) }, by));
+  return events;
+}
+function migrateEvents_(st) {
+  if (Array.isArray(st.rosterEvents)) {
+    st.rosterEvents = sanitizeEvents_(st.rosterEvents);
+    return;
+  }
+  var today = today_(), hist = sanitizeHistory_(st.rosterHistory), cur = hist[0], events = [];
+  for (var i = 1; i < hist.length; i++) if (hist[i].from <= today) cur = hist[i];
+  hist.forEach(function (v) {
+    if (v.from <= today) return;
+    events = events.concat(diffEvents_(cur.roster, cur.anchor, v.roster, v.anchor, v.from, '遷移'));
+    cur = v;
+  });
+  st.rosterEvents = events;
+  st.dirty = true;
+}
+function rebuildFutureHistory_(st) {
+  var today = today_();
+  var kept = sanitizeHistory_(st.rosterHistory).filter(function (v) { return v.from <= today; });
+  if (!kept.length) kept = [{ from: HISTORY_BEGIN, anchor: parseDate_(st.anchor) !== null ? String(st.anchor) : '2026-12-16', roster: cloneRoster_(st.roster) }];
+  var bag = { roster: cloneRoster_(kept[kept.length - 1].roster), anchor: kept[kept.length - 1].anchor };
+  var future = sanitizeEvents_(st.rosterEvents).filter(function (e) { return e.from > today; }).sort(eventCmp_);
+  for (var i = 0; i < future.length; ) {
+    var from = future[i].from;
+    while (i < future.length && future[i].from === from) { applyEvent_(bag, future[i]); i++; }
+    kept.push({ from: from, anchor: bag.anchor, roster: cloneRoster_(bag.roster) });
+  }
+  st.rosterHistory = sanitizeHistory_(kept);
+  st.rosterEvents = sanitizeEvents_(st.rosterEvents);
+}
+function restoreDropped_(st, dropped) {
+  (dropped || []).forEach(function (c) {
+    if (!c || parseDate_(c.date) === null || closedDay_(c.date)) return;
+    var rec = rec_(st, c.date.slice(0, 7), c.group, +c.date.slice(8));
+    if (c.kind === '代班') { covers_(rec, c.shift)[c.name] = c.target; return; }
+    var kind = c.kind === '加班' ? 'ot' : 'leave';
+    var arr = arr_(rec[kind], c.shift);
+    if (arr.indexOf(c.name) < 0) arr.push(c.name);
+  });
+}
+function applyEventRecords_(st, ev, reverse) {
+  var p = ev.payload || {};
+  if (ev.type === 'swap' && p.records === 'move') swapGroupRecords_(st, ev.from, p.group);
+  else if (ev.type === 'move' && p.records === 'move') {
+    if (reverse) movePersonRecords_(st, ev.from, { name: p.name, group: p.group, shift: p.shift }, p.fromGroup, p.fromShift);
+    else movePersonRecords_(st, ev.from, { name: p.name, group: p.fromGroup, shift: p.fromShift }, p.group, p.shift);
+  } else if (ev.type === 'remove' && p.records === 'drop') {
+    if (reverse) restoreDropped_(st, p.dropped);
+    else { p.dropped = futurePersonRecords_(st, ev.from, p.name); dropPersonRecords_(st, ev.from, p.name); }
+  }
+}
+function findEvent_(st, id) {
+  var hit = null;
+  (st.rosterEvents || []).forEach(function (e) { if (e.id === id) hit = e; });
+  return hit;
+}
+function commitEvents_(st) {
+  rebuildFutureHistory_(st);
   syncTodayRoster_(st);
 }
 
@@ -1292,14 +1438,18 @@ function scheduleLegacyRoster_(next, server, nextSettings) {
   var today = today_(), tomorrow = addDays_(today, 1);
   var oldRoster = sanitizeRoster_(server.roster);
   var oldAnchor = String((server.settings && (server.settings.anchorDate || server.settings.anchor)) || server.anchor || '2026-12-16');
-  var hist = Array.isArray(server.rosterHistory) && server.rosterHistory.length
-    ? sanitizeHistory_(server.rosterHistory)
-    : [{ from: HISTORY_BEGIN, anchor: oldAnchor, roster: oldRoster }];
   var newRoster = sanitizeRoster_(next.roster);
   var newAnchor = String(nextSettings.anchorDate || nextSettings.anchor || oldAnchor);
-  next.rosterHistory = hist.filter(function (v) { return v.from < tomorrow; });
-  next.rosterHistory.push({ from: tomorrow, anchor: newAnchor, roster: newRoster });
-  next.rosterHistory = sanitizeHistory_(next.rosterHistory);
+  next.rosterHistory = Array.isArray(server.rosterHistory) && server.rosterHistory.length
+    ? sanitizeHistory_(server.rosterHistory)
+    : [{ from: HISTORY_BEGIN, anchor: oldAnchor, roster: oldRoster }];
+  next.rosterEvents = Array.isArray(server.rosterEvents) ? server.rosterEvents : undefined;
+  next.roster = cloneRoster_(oldRoster);
+  next.anchor = oldAnchor;
+  migrateEvents_(next);
+  next.rosterEvents = (next.rosterEvents || []).filter(function (e) { return e.from < tomorrow; });
+  next.rosterEvents.push(makeEvent_(tomorrow, 'replace', { roster: newRoster, anchor: newAnchor }, '第一版'));
+  rebuildFutureHistory_(next);
   var cur = next.rosterHistory[0];
   for (var i = 1; i < next.rosterHistory.length; i++) {
     if (next.rosterHistory[i].from <= today) cur = next.rosterHistory[i];
@@ -1503,7 +1653,7 @@ function v2Data_(st, user) {
   }
   var r = { ok: true, user: user, version: st.version, data: data };
   if (admin) {
-    r.admin = { leaders: st.leaders, invite: st.invite, pins: Object.keys(st.auth).filter(function (id) { return st.auth[id].hash; }), leaderConflicts: st.leaderConflicts || [] };
+    r.admin = { leaders: st.leaders, invite: st.invite, pins: Object.keys(st.auth).filter(function (id) { return st.auth[id].hash; }), leaderConflicts: st.leaderConflicts || [], rosterEvents: st.rosterEvents || [] };
   }
   return r;
 }
@@ -2048,7 +2198,7 @@ function mergeFutureMonths_(kept, incoming, from) {
 
 function v2Admin_(st, user, req) {
   ensureHistory_(st);
-  var c = String(req.cmd), v = req.value || {};
+  var c = String(req.cmd), v = req.value || {}, by = user && user.name || '管理員';
   if (c === 'leader') {
     if (SHIFTS.indexOf(v.shift) < 0) return fail_('BAD_REQUEST', '班別錯誤');
     if (v.id && !(exists_(st, v.id) && parseId_(v.id).shift === v.shift)) return fail_('BAD_REQUEST', '組長必須是該班別的組員');
@@ -2061,45 +2211,39 @@ function v2Admin_(st, user, req) {
     var nm = cleanName_(v.name);
     if (!nm || nm.indexOf('|') >= 0 || isAdminName_(nm) || nm === EXTRA || nm in {}) return fail_('BAD_REQUEST', '姓名無法使用');
     if (GROUPS.indexOf(v.group) < 0 || SHIFTS.indexOf(v.shift) < 0) return fail_('BAD_REQUEST', '組別或班別錯誤');
-    if ((rosterOn_(st, addFrom.from)[v.group][v.shift] || []).indexOf(nm) >= 0) return fail_('BAD_REQUEST', '名單已有此人');
-    mapHistoryFrom_(st, addFrom.from, function (roster) {
-      if (roster[v.group][v.shift].indexOf(nm) < 0) roster[v.group][v.shift].push(nm);
-      return roster;
-    });
+    if (findPlace_(rosterOn_(st, addFrom.from), nm)) return fail_('BAD_REQUEST', '名單已有此人');
+    st.rosterEvents.push(makeEvent_(addFrom.from, 'add', { name: nm, group: v.group, shift: v.shift }, by));
+    commitEvents_(st);
   } else if (c === 'remove') {
     var rmFrom = futureFrom_(v); if (rmFrom.err) return rmFrom.err;
-    if (v.id === 'admin' || !exists_(st, v.id)) return fail_('NOT_FOUND', '找不到這位組員');
+    if (v.id === 'admin' || !v.id) return fail_('NOT_FOUND', '找不到這位組員');
     var p = parseId_(v.id);
+    if (!findPlace_(rosterOn_(st, rmFrom.from), p.name) && !exists_(st, v.id)) return fail_('NOT_FOUND', '找不到這位組員');
     var rmConflicts = futurePersonRecords_(st, rmFrom.from, p.name);
     if (rmConflicts.length && v.records !== 'keep' && v.records !== 'drop') {
       return fail_('RECORD_CONFLICT', '生效日之後已有請假或加班紀錄，請先決定如何處理', { conflicts: rmConflicts });
     }
-    if (v.records === 'drop') dropPersonRecords_(st, rmFrom.from, p.name);
-    mapHistoryFrom_(st, rmFrom.from, function (roster) {
-      var list = roster[p.group][p.shift], i = list.indexOf(p.name);
-      if (i >= 0) list.splice(i, 1);
-      return roster;
-    });
+    var rmEv = makeEvent_(rmFrom.from, 'remove', { name: p.name, records: v.records === 'drop' ? 'drop' : 'keep' }, by);
+    applyEventRecords_(st, rmEv, false);
+    st.rosterEvents.push(rmEv);
+    commitEvents_(st);
   } else if (c === 'move') {
     var mvFrom = futureFrom_(v); if (mvFrom.err) return mvFrom.err;
-    if (v.id === 'admin' || !exists_(st, v.id)) return fail_('NOT_FOUND', '找不到這位組員');
+    if (v.id === 'admin' || !v.id) return fail_('NOT_FOUND', '找不到這位組員');
     if (GROUPS.indexOf(v.group) < 0 || SHIFTS.indexOf(v.shift) < 0) return fail_('BAD_REQUEST', '組別或班別錯誤');
     var mp = parseId_(v.id);
-    if (mp.group === v.group && mp.shift === v.shift) return fail_('BAD_REQUEST', '組別與班別沒有變更');
+    var here = findPlace_(rosterOn_(st, mvFrom.from), mp.name);
+    if (!here) return fail_('NOT_FOUND', '找不到這位組員');
+    if (here.group === v.group && here.shift === v.shift) return fail_('BAD_REQUEST', '組別與班別沒有變更');
     if ((rosterOn_(st, mvFrom.from)[v.group][v.shift] || []).indexOf(mp.name) >= 0) return fail_('BAD_REQUEST', '目標班別已有同名人員');
     var mvConflicts = futurePersonRecords_(st, mvFrom.from, mp.name);
     if (mvConflicts.length && v.records !== 'keep' && v.records !== 'move') {
       return fail_('RECORD_CONFLICT', '生效日之後已有請假或加班紀錄，請先決定如何處理', { conflicts: mvConflicts });
     }
-    if (v.records === 'move') movePersonRecords_(st, mvFrom.from, mp, v.group, v.shift);
-    mapHistoryFrom_(st, mvFrom.from, function (roster) {
-      GROUPS.forEach(function (g) { SHIFTS.forEach(function (s) {
-        var i = roster[g][s].indexOf(mp.name);
-        if (i >= 0) roster[g][s].splice(i, 1);
-      }); });
-      if (roster[v.group][v.shift].indexOf(mp.name) < 0) roster[v.group][v.shift].push(mp.name);
-      return roster;
-    });
+    var mvEv = makeEvent_(mvFrom.from, 'move', { name: mp.name, group: v.group, shift: v.shift, fromGroup: here.group, fromShift: here.shift, records: v.records === 'move' ? 'move' : 'keep' }, by);
+    applyEventRecords_(st, mvEv, false);
+    st.rosterEvents.push(mvEv);
+    commitEvents_(st);
   } else if (c === 'dnSwap') {
     var swFrom = futureFrom_(v); if (swFrom.err) return swFrom.err;
     if (GROUPS.indexOf(v.group) < 0) return fail_('BAD_REQUEST', '組別錯誤');
@@ -2107,26 +2251,44 @@ function v2Admin_(st, user, req) {
     if (swConflicts.length && v.records !== 'keep' && v.records !== 'move') {
       return fail_('RECORD_CONFLICT', '生效日之後已有請假或加班紀錄，請先決定如何處理', { conflicts: swConflicts });
     }
-    if (v.records === 'move') swapGroupRecords_(st, swFrom.from, v.group);
-    var beforeSwap = cloneRoster_(rosterOn_(st, swFrom.from));
-    var movers = {};
-    SHIFTS.forEach(function (s) { beforeSwap[v.group][s].forEach(function (n) { movers[n] = DN_SWAP[s]; }); });
-    mapHistoryFrom_(st, swFrom.from, function (roster) {
-      SHIFTS.forEach(function (s) {
-        roster[v.group][s] = roster[v.group][s].filter(function (n) { return !movers[n]; });
-      });
-      Object.keys(movers).forEach(function (n) {
-        var dest = movers[n];
-        if (roster[v.group][dest].indexOf(n) < 0) roster[v.group][dest].push(n);
-      });
-      return roster;
-    });
+    var swEv = makeEvent_(swFrom.from, 'swap', { group: v.group, records: v.records === 'move' ? 'move' : 'keep' }, by);
+    applyEventRecords_(st, swEv, false);
+    st.rosterEvents.push(swEv);
+    commitEvents_(st);
+  } else if (c === 'updateEvent' || c === 'cancelEvent') {
+    var ev = findEvent_(st, v.id);
+    if (!ev) return fail_('NOT_FOUND', '找不到這筆異動');
+    if (ev.from <= today_()) return fail_('BAD_REQUEST', '只能修改或取消尚未生效的異動');
+    applyEventRecords_(st, ev, true);
+    st.rosterEvents = st.rosterEvents.filter(function (e) { return e.id !== ev.id; });
+    if (c === 'cancelEvent') {
+      commitEvents_(st);
+    } else {
+      var nextFrom = futureFrom_({ from: v.from || ev.from }); if (nextFrom.err) { st.rosterEvents.push(ev); applyEventRecords_(st, ev, false); commitEvents_(st); return nextFrom.err; }
+      var payload = ev.payload || {};
+      if (v.group) payload.group = v.group;
+      if (v.shift) payload.shift = v.shift;
+      if (v.name) payload.name = cleanName_(v.name);
+      if (v.anchor) payload.anchor = String(v.anchor);
+      if (v.records) payload.records = v.records;
+      ev.from = nextFrom.from;
+      ev.payload = payload;
+      var need = ev.type === 'remove' ? futurePersonRecords_(st, ev.from, payload.name)
+        : ev.type === 'move' ? futurePersonRecords_(st, ev.from, payload.name)
+        : ev.type === 'swap' ? futureGroupRecords_(st, ev.from, payload.group) : [];
+      if (need.length && payload.records !== 'keep' && payload.records !== 'move' && payload.records !== 'drop') {
+        st.rosterEvents.push(ev); applyEventRecords_(st, ev, false); commitEvents_(st);
+        return fail_('RECORD_CONFLICT', '生效日之後已有請假或加班紀錄，請先決定如何處理', { conflicts: need });
+      }
+      applyEventRecords_(st, ev, false);
+      st.rosterEvents.push(ev);
+      commitEvents_(st);
+    }
   } else if (c === 'settings') {
     if (parseDate_(v.anchor) !== null && String(v.anchor) !== String(st.anchor)) {
       var anFrom = futureFrom_(v); if (anFrom.err) return anFrom.err;
-      mapHistoryFrom_(st, anFrom.from, function (roster) { return roster; });
-      st.rosterHistory.forEach(function (ver) { if (ver.from >= anFrom.from) ver.anchor = String(v.anchor); });
-      syncTodayRoster_(st);
+      st.rosterEvents.push(makeEvent_(anFrom.from, 'anchor', { anchor: String(v.anchor) }, by));
+      commitEvents_(st);
     }
     GROUPS.forEach(function (g) { var n = Math.floor(Number(v.baselines && v.baselines[g])); if (n >= 1 && n <= 999) st.baselines[g] = n; });
     var int = function (x, lo, hi, keep) { var n = Number(x); return x !== '' && x !== null && x !== undefined && n === Math.floor(n) && n >= lo && n <= hi ? n : keep; };
@@ -2139,14 +2301,11 @@ function v2Admin_(st, user, req) {
   } else if (c === 'import') {
     if (!v.roster || !v.months || typeof v.months !== 'object') return fail_('BAD_REQUEST', '備份格式錯誤');
     var imFrom = futureFrom_(v); if (imFrom.err) return imFrom.err;
-    // 今天與過去的請假／加班／代班維持原樣，只接受未來日期
     var keptMonths = st.months;
     st.months = mergeFutureMonths_(keptMonths, v.months, imFrom.from);
-    mapHistoryFrom_(st, imFrom.from, function () { return sanitizeRoster_(v.roster); });
-    if (parseDate_(v.anchor) !== null) {
-      st.rosterHistory.forEach(function (ver) { if (ver.from >= imFrom.from) ver.anchor = String(v.anchor); });
-    }
-    syncTodayRoster_(st);
+    st.rosterEvents = (st.rosterEvents || []).filter(function (e) { return e.from < imFrom.from; });
+    st.rosterEvents.push(makeEvent_(imFrom.from, 'replace', { roster: sanitizeRoster_(v.roster), anchor: parseDate_(v.anchor) !== null ? String(v.anchor) : anchorOn_(st, imFrom.from) }, by));
+    commitEvents_(st);
     SHIFTS.forEach(function (s) { if (st.leaders[s] && !exists_(st, st.leaders[s])) st.leaders[s] = ''; });
   } else return fail_('UNKNOWN_ACTION', '不支援的指令');
   st.version++; st.dirty = true;

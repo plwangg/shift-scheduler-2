@@ -49,7 +49,7 @@
 
 ## 資料儲存
 
-- 與第一版共用同一個 Google Apps Script 後端與 Google Sheet。今日名單仍放在原本的 `roster` 與 `anchor`，第一版可以繼續讀寫。名單歷史存在 `rosterHistory`。第一版若未帶生效日，後端會把異動排到明天，今天與過去維持不變。
+- 與第一版共用同一個 Google Apps Script 後端與 Google Sheet。今日名單仍放在原本的 `roster` 與 `anchor`，第一版可以繼續讀寫。名單歷史存在 `rosterHistory`，尚未生效的異動存在 `rosterEvents`。未來名單由今天的基準加上依生效日排序的事件重算，同一天先套個人異動再套日夜切換。第一版若未帶生效日，會寫入一筆明天生效的 `replace` 事件，並取消明天以後原已排定的事件；今天與過去維持不變。
 - 後端網址寫在 `index.html` 的 `CLOUD_URL`。要換成別的試算表，可在載入前設定 `window.SHIFT_API_URL`。
 - 連不到雲端時會退回本機模式，資料只存在該裝置的瀏覽器。
 
