@@ -1809,6 +1809,10 @@ function futureRecords(st, from, pred) {
     for (const s of SHIFTS) {
       for (const n of (rec.leave && rec.leave[s]) || []) if (pred(g, s, n, '請假')) out.push({ date: iso, group: g, shift: s, name: n, kind: '請假' });
       for (const n of (rec.ot && rec.ot[s]) || []) if (pred(g, s, n, '加班')) out.push({ date: iso, group: g, shift: s, name: n, kind: '加班' });
+      if (rec.draw && rec.draw[s]) {
+        const drawn = new Set([...(rec.draw[s].order || []), ...(rec.draw[s].win || []), ...(rec.draw[s].first || [])]);
+        for (const n of drawn) if (pred(g, s, n, '抽籤')) out.push({ date: iso, group: g, shift: s, name: n, kind: '抽籤' });
+      }
       if (rec.cover && rec.cover[s]) for (const otName of Object.keys(rec.cover[s])) {
         const target = rec.cover[s][otName];
         if (pred(g, s, otName, '代班') || pred(g, OPPOSITE[s], target, '代班')) out.push({ date: iso, group: g, shift: s, name: otName + '→' + target, kind: '代班' });
@@ -1816,6 +1820,22 @@ function futureRecords(st, from, pred) {
     }
   }
   return out;
+}
+function clearPlan(st, cmd, value, event) {
+  const from = value && value.from;
+  if (cmd === 'move' || cmd === 'remove') {
+    const name = (value && value.id && parseId(value.id).name) || (event && event.payload && event.payload.name);
+    return name ? { from, until: '', names: [name] } : null;
+  }
+  if (cmd === 'dnSwap') return { from, until: '', names: groupNames(rosterOn(from, st), value.group) };
+  if (cmd !== 'updateEvent' || !event || !(from < event.from)) return null;
+  if (event.type === 'swap') return { from, until: event.from, names: groupNames(rosterOn(from, st), event.payload.group) };
+  if (event.type === 'move' || event.type === 'remove') return { from, until: event.from, names: [event.payload.name] };
+  return null;
+}
+function plannedClears(st, plan) {
+  if (!plan) return [];
+  return futureRecords(st, plan.from, (g, s, n) => plan.names.some(x => x.toLowerCase() === String(n).toLowerCase())).filter(c => !plan.until || c.date < plan.until);
 }
 function applyLocalAdmin(st, cmd, v) {
   const fail = (message, extra) => ({ ok: false, error: extra && extra.error || 'BAD_REQUEST', message, ...extra });
@@ -1832,9 +1852,10 @@ function applyLocalAdmin(st, cmd, v) {
     const f = futureFromLocal(v); if (f.err) return f.err;
     const p = parseId(v.id);
     if (!findPlace(rosterOn(f.from, st), p.name)) return fail('找不到這位組員');
+    const rmPlan = clearPlan(st, 'remove', { id: v.id, from: f.from });
     st.rosterEvents.push(makeEvent(st, f.from, 'remove', { name: p.name }));
     commitEvents(st);
-    clearPeopleRecords(st, f.from, [p.name]);
+    if (rmPlan) clearPeopleRecords(st, rmPlan.from, rmPlan.names);
   } else if (cmd === 'move') {
     const f = futureFromLocal(v); if (f.err) return f.err;
     const p = parseId(v.id);
@@ -1842,16 +1863,17 @@ function applyLocalAdmin(st, cmd, v) {
     const here = findPlace(rosterOn(f.from, st), p.name);
     if (!here) return fail('找不到這位組員');
     if (here.group === v.group && here.shift === v.shift) return fail('組別與班別沒有變更');
+    const mvPlan = clearPlan(st, 'move', { id: v.id, from: f.from });
     st.rosterEvents.push(makeEvent(st, f.from, 'move', { name: p.name, group: v.group, shift: v.shift, fromGroup: here.group, fromShift: here.shift }));
     commitEvents(st);
-    clearPeopleRecords(st, f.from, [p.name]);
+    if (mvPlan) clearPeopleRecords(st, mvPlan.from, mvPlan.names);
   } else if (cmd === 'dnSwap') {
     const f = futureFromLocal(v); if (f.err) return f.err;
     if (!GROUPS.includes(v.group)) return fail('組別錯誤');
-    const names = groupNames(rosterOn(f.from, st), v.group);
+    const swPlan = clearPlan(st, 'dnSwap', { group: v.group, from: f.from });
     st.rosterEvents.push(makeEvent(st, f.from, 'swap', { group: v.group }));
     commitEvents(st);
-    clearPeopleRecords(st, f.from, names);
+    if (swPlan) clearPeopleRecords(st, swPlan.from, swPlan.names);
   } else if (cmd === 'updateEvent' || cmd === 'cancelEvent') {
     const ev = (st.rosterEvents || []).find(e => e.id === v.id);
     if (!ev) return fail('找不到這筆異動');
@@ -1864,15 +1886,16 @@ function applyLocalAdmin(st, cmd, v) {
       if (f.err) return f.err;
       if (v.group && !GROUPS.includes(v.group)) return fail('組別或班別錯誤');
       if (v.shift && !SHIFTS.includes(v.shift)) return fail('組別或班別錯誤');
-      const earlier = f.from < ev.from, oldFrom = ev.from;
-      const names = ev.type === 'swap' ? groupNames(rosterOn(f.from, st), ev.payload.group) : (ev.type === 'move' || ev.type === 'remove') ? [ev.payload.name] : [];
+      const contentChanged = (v.group && v.group !== ev.payload.group) || (v.shift && v.shift !== ev.payload.shift) || (v.name && cleanName(v.name) !== ev.payload.name) || (v.anchor && v.anchor !== ev.payload.anchor);
+      if (f.from !== ev.from && contentChanged) return fail('一次只能改日期或只能改內容');
+      const plan = clearPlan(st, 'updateEvent', { from: f.from }, ev);
       st.rosterEvents = st.rosterEvents.filter(e => e.id !== ev.id);
       if (v.group) ev.payload.group = v.group;
       if (v.shift) ev.payload.shift = v.shift;
       ev.from = f.from;
       st.rosterEvents.push(ev);
       commitEvents(st);
-      if (earlier && names.length) clearPeopleRecords(st, f.from, names, oldFrom);
+      if (plan) clearPeopleRecords(st, plan.from, plan.names, plan.until);
     }
   } else if (cmd === 'settings') {
     if (/^\d{4}-\d{2}-\d{2}$/.test(v.anchor) && v.anchor !== st.anchor) {
@@ -1946,14 +1969,9 @@ function showPreview(draft) {
   const applied = applyLocalAdmin(clone, draft.cmd, { ...draft.value });
   if (!applied.ok) { toast('※ ' + applied.message); admDraft = null; box.hidden = true; return; }
   const roster = rosterOn(from, clone);
-  const evType = draft.event && draft.event.type;
-  const earlier = draft.cmd === 'updateEvent' && draft.event && from < draft.event.from;
-  const clears = draft.cmd === 'move' || draft.cmd === 'remove' || draft.cmd === 'dnSwap' || (draft.cmd === 'updateEvent' && earlier);
-  const names = draft.cmd === 'dnSwap' || evType === 'swap'
-    ? groupNames(rosterOn(from, state), draft.value.group || draft.event.payload.group)
-    : [draft.name || (draft.event && draft.event.payload && draft.event.payload.name)].filter(Boolean);
-  const until = earlier ? draft.event.from : '';
-  const records = !clears ? [] : futureRecords(state, from, (g, s, n) => names.some(x => x.toLowerCase() === n.toLowerCase())).filter(c => !until || c.date < until);
+  const plan = clearPlan(state, draft.cmd, { ...draft.value, from }, draft.event);
+  const records = plannedClears(state, plan);
+  const clears = !!plan;
   const leaders = previewLeaders(roster, (adminInfo && adminInfo.leaders) || {});
   const actions = el('div', { class: 'adm-tools' }, [
     el('button', { type: 'button', class: 'btn primary', id: 'admPreviewOk', text: '確認儲存', onclick: () => confirmPreview() }),

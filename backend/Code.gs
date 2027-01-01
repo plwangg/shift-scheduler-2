@@ -1764,11 +1764,18 @@ function ensureDraw_(st, mk, g, d, s) {
   if (!draw[s]) draw[s] = { cap: Math.max(st.caps[g][s], regs.length), at: nowStamp_(), order: regs.slice(), win: regs.slice() };
 }
 
+// 已寫入的加班登記。遞補只看紀錄本身，不因名單或班表變動而拿掉名額。
+function registeredOt_(st, mk, g, d, s) {
+  var r = st.months[mk] && st.months[mk][g] && st.months[mk][g][String(d)];
+  if (!r || !r.ot) return [];
+  return (r.ot[s] || []).filter(function (n, i, a) { return a.indexOf(n) === i; });
+}
+
 // 移除取消者、新登記排到最後、有空位就依序遞補
 function fill_(st, mk, g, d, s) {
   var rec = st.months[mk][g][String(d)], dr = rec.draw && rec.draw[s];
   if (!dr) return;
-  var regs = otList_(st, mk, g, d, s), before = JSON.stringify(dr);
+  var regs = registeredOt_(st, mk, g, d, s), before = JSON.stringify(dr);
   var has = function (list) { return function (n) { return list.indexOf(n) >= 0; }; };
   var added = regs.filter(function (n) { return dr.order.indexOf(n) < 0; });
   dr.order = dr.order.filter(has(regs)).concat(added);
@@ -1840,7 +1847,7 @@ function settle_(st) {
     if (st.drawnTo >= today) draw_(st, st.drawnTo);
     st.dirty = true; st.version++;
   }
-  eachRec_(st, today, st.drawnTo, function (mk, g, d) { SHIFTS.forEach(function (s) { fill_(st, mk, g, d, s); }); });
+  eachRec_(st, addDays_(today, 1), st.drawnTo, function (mk, g, d) { SHIFTS.forEach(function (s) { fill_(st, mk, g, d, s); }); });
 }
 
 /** 時間觸發器呼叫：每日開獎。 */
@@ -2157,6 +2164,7 @@ function clearLegacyPeopleRecords_(st, from, names, by) {
             if (want[norm_(p.leave)]) {
               st.auditLog = st.auditLog || [];
               st.auditLog.push({ id: Utilities.getUuid(), timestamp: nowStamp_(), operator: by || '第一版', action: '清空', month: mk, shift: DN_LABEL[dn], group: g, date: iso, detail: '清空 ' + p.leave + ' 的請假' });
+              if (p.sub) st.auditLog.push({ id: Utilities.getUuid(), timestamp: nowStamp_(), operator: by || '第一版', action: '清空', month: mk, shift: DN_LABEL[dn], group: g, date: iso, detail: '解除代班 ' + p.sub });
               return false;
             }
             if (p.sub && want[norm_(p.sub)]) {
@@ -2262,6 +2270,8 @@ function v2Admin_(st, user, req) {
       var nextFrom = futureFrom_({ from: v.from || ev.from }); if (nextFrom.err) return nextFrom.err;
       if (v.group && GROUPS.indexOf(v.group) < 0) return fail_('BAD_REQUEST', '組別或班別錯誤');
       if (v.shift && SHIFTS.indexOf(v.shift) < 0) return fail_('BAD_REQUEST', '組別或班別錯誤');
+      var contentChanged = (v.group && v.group !== ev.payload.group) || (v.shift && v.shift !== ev.payload.shift) || (v.name && cleanName_(v.name) !== ev.payload.name) || (v.anchor && String(v.anchor) !== String(ev.payload.anchor));
+      if (nextFrom.from !== ev.from && contentChanged) return fail_('BAD_REQUEST', '一次只能改日期或只能改內容');
       var earlier = nextFrom.from < ev.from;
       var oldFrom = ev.from;
       var clearNames = ev.type === 'swap' ? groupNames_(rosterOn_(st, nextFrom.from), ev.payload.group)
