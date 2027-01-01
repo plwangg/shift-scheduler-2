@@ -168,25 +168,112 @@ await test('backend rejects effective dates today or earlier', async () => {
   }
 });
 
-await test('backend rejects today and past record edits for every role', async () => {
+await test('members cannot edit today records, leaders and admin can within scope', async () => {
   const today = taipeiToday();
   const ctx = await loadBackend(Date.now());
   seedState(ctx, today);
+  const st = ctx.v2Load_(ctx.SpreadsheetApp.openById());
+  st.leaders.DA = 'Recipe|DA|陳怡君';
+  ctx.v2Save_(ctx.SpreadsheetApp.openById(), st);
   const mk = today.slice(0, 7), d = +today.slice(8);
-  for (const [id, roleShift] of [['admin', 'DA'], ['Recipe|DA|陳怡君', 'DA'], ['Recipe|DA|張家豪', 'DA']]) {
-    if (id !== 'admin') {
-      const st = ctx.v2Load_(ctx.SpreadsheetApp.openById());
-      if (id.startsWith('Recipe|DA|陳怡君')) st.leaders.DA = id;
-      ctx.v2Save_(ctx.SpreadsheetApp.openById(), st);
-    }
-    const token = session(ctx, id);
-    const r = ctx.v2_(ctx.SpreadsheetApp.openById(), {
-      action: 'v2.ops', token,
-      ops: [{ mk, g: 'Recipe', s: roleShift, name: id === 'admin' ? '張家豪' : id.split('|')[2], d, leave: false, ot: false, cover: '', base: { leave: true, ot: false, cover: '' } }]
-    });
-    const msg = (r.conflicts || []).join(' ') + (r.message || '');
-    assert(/不可修改/.test(msg), id + ' edit was not rejected: ' + JSON.stringify(r));
-  }
+  const member = session(ctx, 'Recipe|DA|張家豪');
+  const denied = ctx.v2_(ctx.SpreadsheetApp.openById(), {
+    action: 'v2.ops', token: member,
+    ops: [{ mk, g: 'Recipe', s: 'DA', name: '張家豪', d, leave: false, ot: false, cover: '', base: { leave: true, ot: false, cover: '' } }]
+  });
+  assert(/不可修改|只能/.test((denied.conflicts || []).join(' ') + (denied.message || '')), 'member edited today: ' + JSON.stringify(denied));
+  const adminCtx = await loadBackend(Date.now());
+  seedState(adminCtx, today);
+  const adminTok = session(adminCtx, 'admin');
+  const adminEdit = adminCtx.v2_(adminCtx.SpreadsheetApp.openById(), {
+    action: 'v2.ops', token: adminTok,
+    ops: [{ mk, g: 'Recipe', s: 'DA', name: '張家豪', d, leave: false, ot: false, cover: '', base: { leave: true, ot: false, cover: '' } }]
+  });
+  assert(!(adminEdit.conflicts || []).length, 'admin could not edit today: ' + JSON.stringify(adminEdit.conflicts));
+  assert(!leaveOn(adminCtx, today, '張家豪'), 'admin edit did not stick');
+  const log = JSON.stringify(adminCtx.v2Load_(adminCtx.SpreadsheetApp.openById()).log || []);
+  assert(/張家豪/.test(log) && /改前/.test(log) && /改後/.test(log), 'locked edit was not logged: ' + log);
+});
+
+await test('leader can edit managed shifts today and cannot edit the other pair', async () => {
+  const today = taipeiToday();
+  const ctx = await loadBackend(Date.now());
+  seedState(ctx, today);
+  const st = ctx.v2Load_(ctx.SpreadsheetApp.openById());
+  st.leaders.DA = 'Recipe|DA|陳怡君';
+  st.months[today.slice(0, 7)].Recipe[String(+today.slice(8))].leave.NA = ['蔡承恩'];
+  ctx.v2Save_(ctx.SpreadsheetApp.openById(), st);
+  const token = session(ctx, 'Recipe|DA|陳怡君');
+  const mk = today.slice(0, 7), d = +today.slice(8);
+  const ok = ctx.v2_(ctx.SpreadsheetApp.openById(), {
+    action: 'v2.ops', token,
+    ops: [{ mk, g: 'Recipe', s: 'DA', name: '張家豪', d, leave: false, ot: false, cover: '', base: { leave: true, ot: false, cover: '' } }]
+  });
+  assert(!(ok.conflicts || []).length, 'leader could not edit managed shift: ' + JSON.stringify(ok.conflicts));
+  const denied = ctx.v2_(ctx.SpreadsheetApp.openById(), {
+    action: 'v2.ops', token,
+    ops: [{ mk, g: 'Recipe', s: 'NA', name: '蔡承恩', d, leave: false, ot: false, cover: '', base: { leave: true, ot: false, cover: '' } }]
+  });
+  assert((denied.conflicts || []).length, 'leader edited unmanaged shift');
+  assert(leaveOn(ctx, today, '蔡承恩') === 'NA', 'unmanaged leave was changed');
+});
+
+await test('all-group swap changes every group and all four shifts', async () => {
+  const ctx = await loadBackend(Date.UTC(2026, 11, 31, 4, 0, 0));
+  seedState(ctx, '2026-12-31');
+  const token = session(ctx, 'admin');
+  assert(admin(ctx, token, 'dnSwap', { all: true, from: '2027-01-10' }).ok, 'all-group swap failed');
+  const roster = ctx.rosterOn_(ctx.v2Load_(ctx.SpreadsheetApp.openById()), '2027-01-10');
+  assert(roster.Recipe.NA.includes('張家豪'), 'Recipe DA did not swap');
+  assert(roster.Inform.NA.includes('王志明'), 'Inform DA did not swap');
+  assert(roster.Review.NA.includes('甲'), 'Review DA did not swap');
+  assert(roster.Recipe.DA.includes('蔡承恩'), 'Recipe NA did not swap');
+  const ev = (ctx.v2Load_(ctx.SpreadsheetApp.openById()).rosterEvents || []).find(e => e.type === 'swap');
+  assert(ev && ev.payload.all === true, 'new swap was not marked as all-group');
+});
+
+await test('legacy group swap events still apply to that group only', async () => {
+  const ctx = await loadBackend(Date.UTC(2026, 11, 31, 4, 0, 0));
+  seedState(ctx, '2026-12-31');
+  const st = ctx.v2Load_(ctx.SpreadsheetApp.openById());
+  st.rosterEvents = [{ id: 'old-swap', from: '2027-01-10', type: 'swap', payload: { group: 'Recipe' }, createdAt: '2026-12-31', by: '管理員', seq: 1 }];
+  ctx.v2Save_(ctx.SpreadsheetApp.openById(), st);
+  ctx.v2_(ctx.SpreadsheetApp.openById(), { action: 'v2.pull', token: session(ctx, 'admin') });
+  const roster = ctx.rosterOn_(ctx.v2Load_(ctx.SpreadsheetApp.openById()), '2027-01-10');
+  assert(roster.Recipe.NA.includes('張家豪'), 'legacy Recipe swap was lost');
+  assert(roster.Inform.DA.includes('王志明'), 'legacy swap changed another group');
+});
+
+await test('personal move date stays independent of an all-group swap', async () => {
+  const ctx = await loadBackend(Date.UTC(2026, 11, 31, 4, 0, 0));
+  seedState(ctx, '2026-12-31');
+  const token = session(ctx, 'admin');
+  assert(admin(ctx, token, 'move', { id: 'Recipe|DA|張家豪', group: 'Recipe', shift: 'DB', from: '2027-01-05' }).ok, 'move failed');
+  assert(admin(ctx, token, 'dnSwap', { all: true, from: '2027-01-10' }).ok, 'swap failed');
+  const st = ctx.v2Load_(ctx.SpreadsheetApp.openById());
+  assert(placeOf(ctx.rosterOn_(st, '2027-01-05'), '張家豪') === 'Recipe|DB', 'move date was overwritten');
+  assert(placeOf(ctx.rosterOn_(st, '2027-01-10'), '張家豪') === 'Recipe|NB', 'swap did not follow the moved person');
+  assert(placeOf(ctx.rosterOn_(st, '2027-01-04'), '張家豪') === 'Recipe|DA', 'date before the move changed');
+});
+
+await test('interleaved personal move and all-group swap ignore input order', async () => {
+  const run = async (order) => {
+    const ctx = await loadBackend(Date.UTC(2026, 11, 31, 4, 0, 0));
+    seedState(ctx, '2026-12-31');
+    const token = session(ctx, 'admin');
+    for (const step of order) assert(admin(ctx, token, step.cmd, step.value).ok, step.cmd + ' failed');
+    const st = ctx.v2Load_(ctx.SpreadsheetApp.openById());
+    return ['2027-01-05', '2027-01-10'].map(d => d + placeOf(ctx.rosterOn_(st, d), '張家豪') + placeOf(ctx.rosterOn_(st, d), '王志明')).join('|');
+  };
+  const a = await run([
+    { cmd: 'dnSwap', value: { all: true, from: '2027-01-10' } },
+    { cmd: 'move', value: { id: 'Recipe|DA|張家豪', group: 'Inform', shift: 'DB', from: '2027-01-05' } }
+  ]);
+  const b = await run([
+    { cmd: 'move', value: { id: 'Recipe|DA|張家豪', group: 'Inform', shift: 'DB', from: '2027-01-05' } },
+    { cmd: 'dnSwap', value: { all: true, from: '2027-01-10' } }
+  ]);
+  assert(a === b, 'input order changed roster: ' + a + ' vs ' + b);
 });
 
 await test('Taipei midnight and month boundary keep today frozen', async () => {
@@ -208,7 +295,7 @@ await test('Taipei midnight and month boundary keep today frozen', async () => {
     action: 'v2.ops', token,
     ops: [{ mk: '2026-12', g: 'Recipe', s: 'DA', name: '張家豪', d: 31, leave: false, ot: false, cover: '', base: { leave: true, ot: false, cover: '' } }]
   });
-  assert(/不可修改/.test((pastEdit.conflicts || []).join(' ')), 'Dec 31 became editable after month rollover');
+  assert(!(pastEdit.conflicts || []).length, 'admin could not edit the previous day after rollover: ' + JSON.stringify(pastEdit.conflicts));
 });
 
 function setLeaders(ctx, leaders) {
@@ -295,7 +382,7 @@ await test('day-night swap keeps the same leaders on the swapped shifts', async 
   const token = session(ctx, 'admin');
   const swapped = ctx.v2_(ctx.SpreadsheetApp.openById(), {
     action: 'v2.admin', token, cmd: 'dnSwap',
-    value: { group: 'Recipe', from: '2027-01-01', records: 'keep' }
+    value: { all: true, from: '2027-01-01', records: 'keep' }
   });
   assert(swapped.ok, swapped.message);
   const before = leadersOf(ctx);
@@ -334,7 +421,7 @@ await test('future roster change does not alter today roster field', async () =>
   const token = session(ctx, 'admin');
   const before = ctx.v2_(ctx.SpreadsheetApp.openById(), { action: 'v2.pull', token });
   const from = addDays(today, 1);
-  const r = ctx.v2_(ctx.SpreadsheetApp.openById(), { action: 'v2.admin', token, cmd: 'dnSwap', value: { group: 'Recipe', from, records: 'keep' } });
+  const r = ctx.v2_(ctx.SpreadsheetApp.openById(), { action: 'v2.admin', token, cmd: 'dnSwap', value: { all: true, from, records: 'keep' } });
   assert(r.ok, r.message);
   assert(JSON.stringify(r.data.roster) === JSON.stringify(before.data.roster), 'today roster field changed');
   assert(r.data.anchor === before.data.anchor, 'today anchor changed');
@@ -364,7 +451,7 @@ await test('swap then earlier move still swaps the moved person', async () => {
   const ctx = await loadBackend(Date.UTC(2026, 11, 31, 4, 0, 0));
   seedState(ctx, '2026-12-31');
   const token = session(ctx, 'admin');
-  assert(admin(ctx, token, 'dnSwap', { group: 'Recipe', from: '2027-01-10', records: 'keep' }).ok, 'swap failed');
+  assert(admin(ctx, token, 'dnSwap', { all: true, from: '2027-01-10', records: 'keep' }).ok, 'swap failed');
   assert(admin(ctx, token, 'move', { id: 'Recipe|DA|張家豪', group: 'Recipe', shift: 'DB', from: '2027-01-05', records: 'keep' }).ok, 'move failed');
   const st = ctx.v2Load_(ctx.SpreadsheetApp.openById());
   assert(placeOf(ctx.rosterOn_(st, '2027-01-05'), '張家豪') === 'Recipe|DB', 'move day place wrong: ' + placeOf(ctx.rosterOn_(st, '2027-01-05'), '張家豪'));
@@ -375,7 +462,7 @@ await test('swap then earlier remove keeps the person off the roster', async () 
   const ctx = await loadBackend(Date.UTC(2026, 11, 31, 4, 0, 0));
   seedState(ctx, '2026-12-31');
   const token = session(ctx, 'admin');
-  assert(admin(ctx, token, 'dnSwap', { group: 'Recipe', from: '2027-01-10', records: 'keep' }).ok, 'swap failed');
+  assert(admin(ctx, token, 'dnSwap', { all: true, from: '2027-01-10', records: 'keep' }).ok, 'swap failed');
   assert(admin(ctx, token, 'remove', { id: 'Recipe|DA|張家豪', from: '2027-01-05', records: 'keep' }).ok, 'remove failed');
   const st = ctx.v2Load_(ctx.SpreadsheetApp.openById());
   assert(placeOf(ctx.rosterOn_(st, '2027-01-05'), '張家豪') === '', 'still present on remove day');
@@ -392,7 +479,7 @@ await test('roster result depends on effective dates not input order', async () 
     return ['2027-01-05', '2027-01-08', '2027-01-10'].map(d => d + '=' + rosterFingerprint(ctx.rosterOn_(st, d))).join(';');
   };
   const a = [
-    { cmd: 'dnSwap', value: { group: 'Recipe', from: '2027-01-10', records: 'keep' } },
+    { cmd: 'dnSwap', value: { all: true, from: '2027-01-10', records: 'keep' } },
     { cmd: 'move', value: { id: 'Recipe|DA|張家豪', group: 'Recipe', shift: 'DB', from: '2027-01-05', records: 'keep' } },
     { cmd: 'add', value: { name: '新人甲', group: 'Inform', shift: 'DA', from: '2027-01-08' } }
   ];
@@ -404,7 +491,7 @@ await test('same-day personal changes apply before day-night swap', async () => 
   const ctx = await loadBackend(Date.UTC(2026, 11, 31, 4, 0, 0));
   seedState(ctx, '2026-12-31');
   const token = session(ctx, 'admin');
-  assert(admin(ctx, token, 'dnSwap', { group: 'Recipe', from: '2027-01-10', records: 'keep' }).ok, 'swap failed');
+  assert(admin(ctx, token, 'dnSwap', { all: true, from: '2027-01-10', records: 'keep' }).ok, 'swap failed');
   assert(admin(ctx, token, 'move', { id: 'Recipe|DA|張家豪', group: 'Recipe', shift: 'DB', from: '2027-01-10', records: 'keep' }).ok, 'move failed');
   const st = ctx.v2Load_(ctx.SpreadsheetApp.openById());
   assert(placeOf(ctx.rosterOn_(st, '2027-01-10'), '張家豪') === 'Recipe|NB', 'same-day move then swap should land on NB, got ' + placeOf(ctx.rosterOn_(st, '2027-01-10'), '張家豪'));
@@ -453,7 +540,7 @@ await test('today and past history stay frozen after later events', async () => 
   const token = session(ctx, 'admin');
   const before = ctx.v2Load_(ctx.SpreadsheetApp.openById());
   const past = JSON.stringify({ roster: before.roster, anchor: before.anchor, months: before.months, history: (before.rosterHistory || []).filter(v => v.from <= '2026-12-31') });
-  assert(admin(ctx, token, 'dnSwap', { group: 'Inform', from: '2027-01-06', records: 'keep' }).ok, 'swap failed');
+  assert(admin(ctx, token, 'dnSwap', { all: true, from: '2027-01-06', records: 'keep' }).ok, 'swap failed');
   assert(admin(ctx, token, 'remove', { id: 'Recipe|DB|李冠宇', from: '2027-01-04', records: 'keep' }).ok, 'remove failed');
   const after = ctx.v2Load_(ctx.SpreadsheetApp.openById());
   const now = JSON.stringify({ roster: after.roster, anchor: after.anchor, months: after.months, history: (after.rosterHistory || []).filter(v => v.from <= '2026-12-31') });
@@ -571,7 +658,7 @@ await test('moved records follow roster regardless of input order', async () => 
     const st = ctx.v2Load_(ctx.SpreadsheetApp.openById());
     return placeOf(ctx.rosterOn_(st, '2027-01-12'), '張家豪') + '/' + leaveShift(ctx, '2027-01-12', '張家豪');
   };
-  const swap = { cmd: 'dnSwap', value: { group: 'Recipe', from: '2027-01-05', records: 'move' } };
+  const swap = { cmd: 'dnSwap', value: { all: true, from: '2027-01-05', records: 'move' } };
   const move = { cmd: 'move', value: { id: 'Recipe|DA|張家豪', group: 'Recipe', shift: 'DB', from: '2027-01-10', records: 'move' } };
   const a = await run([swap, move]);
   const b = await run([move, swap]);
@@ -585,7 +672,7 @@ await test('cancel earlier move rebuilds later swapped records', async () => {
   seedFutureLeave(ctx, '2027-01-12', '張家豪', 'DA');
   const token = session(ctx, 'admin');
   assert(admin(ctx, token, 'move', { id: 'Recipe|DA|張家豪', group: 'Recipe', shift: 'DB', from: '2027-01-05', records: 'move' }).ok, 'move failed');
-  assert(admin(ctx, token, 'dnSwap', { group: 'Recipe', from: '2027-01-10', records: 'move' }).ok, 'swap failed');
+  assert(admin(ctx, token, 'dnSwap', { all: true, from: '2027-01-10', records: 'move' }).ok, 'swap failed');
   const ev = (ctx.v2Load_(ctx.SpreadsheetApp.openById()).rosterEvents || []).find(e => e.type === 'move');
   assert(admin(ctx, token, 'cancelEvent', { id: ev.id }).ok, 'cancel failed');
   const st = ctx.v2Load_(ctx.SpreadsheetApp.openById());
@@ -747,7 +834,7 @@ await test('record conflict on date change restores the original event', async (
 
 await test('all input orders of record-moving events produce the same roster and leave', async () => {
   const steps = [
-    { cmd: 'dnSwap', value: { group: 'Recipe', from: '2027-01-05', records: 'move' } },
+    { cmd: 'dnSwap', value: { all: true, from: '2027-01-05', records: 'move' } },
     { cmd: 'move', value: { id: 'Recipe|DA|張家豪', group: 'Recipe', shift: 'DB', from: '2027-01-10', records: 'move' } },
     { cmd: 'add', value: { name: '新人丁', group: 'Inform', shift: 'NA', from: '2027-01-08' } },
     { cmd: 'move', value: { id: 'Recipe|DB|李冠宇', group: 'Inform', shift: 'DB', from: '2027-01-12', records: 'keep' } }
@@ -808,11 +895,11 @@ await test('day-night swap clears the whole group from the effective date', asyn
   st.months['2027-01'].Inform = { '10': { leave: { DA: ['王志明'] }, ot: {}, cover: {} } };
   ctx.v2Save_(ctx.SpreadsheetApp.openById(), st);
   const token = session(ctx, 'admin');
-  assert(admin(ctx, token, 'dnSwap', { group: 'Recipe', from: '2027-01-10' }).ok, 'swap failed');
+  assert(admin(ctx, token, 'dnSwap', { all: true, from: '2027-01-10' }).ok, 'swap failed');
   assert(!leaveOn(ctx, '2027-01-10', '張家豪'), 'swapped person leave remained');
   assert(!leaveOn(ctx, '2027-01-10', '蔡承恩'), 'other swapped person leave remained');
   const inform = dayRec(ctx, '2027-01-10', 'Inform');
-  assert((inform.leave.DA || []).includes('王志明'), 'other group leave was cleared');
+  assert(!(inform.leave.DA || []).includes('王志明'), 'all-group swap left another group uncleared');
 });
 
 await test('cancel does not restore cleared records', async () => {
@@ -832,7 +919,7 @@ await test('later roster events do not change records registered after a clear',
   const token = session(ctx, 'admin');
   assert(admin(ctx, token, 'move', { id: 'Recipe|DA|張家豪', group: 'Recipe', shift: 'DB', from: '2027-01-10' }).ok, 'move failed');
   seedFutureLeave(ctx, '2027-01-12', '張家豪', 'DB');
-  assert(admin(ctx, token, 'dnSwap', { group: 'Inform', from: '2027-01-11' }).ok, 'unrelated swap failed');
+  assert(admin(ctx, token, 'add', { name: '無關新人', group: 'Inform', shift: 'DA', from: '2027-01-11' }).ok, 'unrelated add failed');
   const ev = (ctx.v2Load_(ctx.SpreadsheetApp.openById()).rosterEvents || []).find(e => e.type === 'move');
   assert(admin(ctx, token, 'updateEvent', { id: ev.id, shift: 'NA' }).ok, 'retarget failed');
   assert(leaveOn(ctx, '2027-01-12', '張家豪') === 'DB', 'later event changed a newly registered leave');
@@ -883,7 +970,7 @@ await test('canceling a swap does not drop a later winning draw slot', async () 
   const ctx = await loadBackend(Date.UTC(2026, 11, 31, 4, 0, 0));
   seedState(ctx, '2026-12-31');
   const token = session(ctx, 'admin');
-  assert(admin(ctx, token, 'dnSwap', { group: 'Recipe', from: '2027-01-09' }).ok, 'swap failed');
+  assert(admin(ctx, token, 'dnSwap', { all: true, from: '2027-01-09' }).ok, 'swap failed');
   const place = ctx.rosterOn_(ctx.v2Load_(ctx.SpreadsheetApp.openById()), '2027-01-11');
   const shift = ['DA', 'DB', 'NA', 'NB'].find(s => (place.Recipe[s] || []).includes('張家豪'));
   seedDraw(ctx, '2027-01-11', '張家豪', shift);
@@ -932,13 +1019,13 @@ await test('updateEvent rejects changing date and content together', async () =>
   seedState(ctx, '2026-12-31');
   seedFutureLeave(ctx, '2027-01-08', '王志明', 'DA');
   const token = session(ctx, 'admin');
-  assert(admin(ctx, token, 'dnSwap', { group: 'Recipe', from: '2027-01-10' }).ok, 'swap failed');
-  const ev = (ctx.v2Load_(ctx.SpreadsheetApp.openById()).rosterEvents || []).find(e => e.type === 'swap');
-  const updated = admin(ctx, token, 'updateEvent', { id: ev.id, from: '2027-01-06', group: 'Inform' });
-  assert(updated.ok === false, 'combined date and group change was accepted');
-  assert(leaveOn(ctx, '2027-01-08', '王志明') === 'DA', 'combined update cleared the wrong group');
+  assert(admin(ctx, token, 'move', { id: 'Recipe|DA|張家豪', group: 'Recipe', shift: 'DB', from: '2027-01-10' }).ok, 'move failed');
+  const ev = (ctx.v2Load_(ctx.SpreadsheetApp.openById()).rosterEvents || []).find(e => e.type === 'move');
+  const updated = admin(ctx, token, 'updateEvent', { id: ev.id, from: '2027-01-06', shift: 'NA' });
+  assert(updated.ok === false, 'combined date and shift change was accepted');
+  assert(leaveOn(ctx, '2027-01-08', '王志明') === 'DA', 'combined update cleared someone else');
   const after = (ctx.v2Load_(ctx.SpreadsheetApp.openById()).rosterEvents || []).find(e => e.id === ev.id);
-  assert(after.from === '2027-01-10' && after.payload.group === 'Recipe', 'combined update changed the event');
+  assert(after.from === '2027-01-10' && after.payload.shift === 'DB', 'combined update changed the event');
 });
 
 await test('v1 clear of a covered leave also logs the unpaired cover', async () => {
@@ -968,12 +1055,67 @@ await test('v1 clear of a covered leave also logs the unpaired cover', async () 
   assert(/解除代班 陳怡君/.test(log), 'cover unpair was not logged: ' + log);
 });
 
+await test('group swap requests are rejected and change nothing', async () => {
+  const ctx = await loadBackend(Date.UTC(2026, 11, 31, 4, 0, 0));
+  seedState(ctx, '2026-12-31');
+  seedFutureLeave(ctx, '2027-01-12', '王志明', 'DA');
+  const token = session(ctx, 'admin');
+  const before = JSON.stringify(ctx.v2Load_(ctx.SpreadsheetApp.openById()).rosterEvents || []);
+  const rejected = admin(ctx, token, 'dnSwap', { group: 'Recipe', from: '2027-01-10' });
+  assert(rejected.ok === false && /全體日夜切換/.test(rejected.message || ''), 'group swap was not rejected: ' + JSON.stringify(rejected));
+  const st = ctx.v2Load_(ctx.SpreadsheetApp.openById());
+  assert(JSON.stringify(st.rosterEvents || []) === before, 'rejected swap still wrote an event');
+  assert(placeOf(ctx.rosterOn_(st, '2027-01-10'), '王志明') === 'Inform|DA', 'rejected swap changed the roster');
+  assert(leaveOn(ctx, '2027-01-12', '王志明') === 'DA', 'rejected swap cleared records');
+  assert(admin(ctx, token, 'dnSwap', { all: true, from: '2027-01-10' }).ok, 'explicit all-group swap failed');
+  const ev = (ctx.v2Load_(ctx.SpreadsheetApp.openById()).rosterEvents || []).find(e => e.type === 'swap');
+  assert(ev && ev.payload.all === true, 'all-group swap was not marked');
+  assert(ev.payload.group === '全體', 'old frontend would not see a compatible group label');
+});
+
+await test('all-group swap clears people who join after the swap date', async () => {
+  const ctx = await loadBackend(Date.UTC(2026, 11, 31, 4, 0, 0));
+  seedState(ctx, '2026-12-31');
+  const token = session(ctx, 'admin');
+  assert(admin(ctx, token, 'add', { name: '後到新人', group: 'Recipe', shift: 'DA', from: '2027-01-12' }).ok, 'add failed');
+  seedFutureLeave(ctx, '2027-01-12', '後到新人', 'DA');
+  seedFutureLeave(ctx, '2027-01-08', '後到新人', 'DA');
+  assert(admin(ctx, token, 'dnSwap', { all: true, from: '2027-01-10' }).ok, 'swap failed');
+  assert(leaveOn(ctx, '2027-01-08', '後到新人') === 'DA', 'record before the swap date was cleared');
+  assert(!leaveOn(ctx, '2027-01-12', '後到新人'), 'person who joins after the swap kept a future record');
+});
+
+await test('locked leave cancel logs the cover reassignment', async () => {
+  const ctx = await loadBackend(Date.UTC(2026, 11, 31, 4, 0, 0));
+  seedState(ctx, '2026-12-31');
+  const st = ctx.v2Load_(ctx.SpreadsheetApp.openById());
+  st.leaders.DB = 'Recipe|DB|李冠宇';
+  st.caps.Recipe.DB = 2;
+  st.months['2027-01'] = { Recipe: { '11': {
+    leave: { DB: ['李冠宇'] },
+    ot: { DA: ['張家豪', '測試乙'] },
+    cover: { DA: { 張家豪: '李冠宇' } },
+    draw: { DA: { cap: 2, at: '2026-12-31', order: ['張家豪', '測試乙'], win: ['張家豪', '測試乙'] } }
+  } } };
+  st.drawnTo = '2027-01-14';
+  ctx.v2Save_(ctx.SpreadsheetApp.openById(), st);
+  ctx.clock.now = Date.UTC(2027, 0, 11, 4, 0, 0);
+  const token = session(ctx, 'Recipe|DB|李冠宇');
+  const edited = ctx.v2_(ctx.SpreadsheetApp.openById(), {
+    action: 'v2.ops', token,
+    ops: [{ mk: '2027-01', g: 'Recipe', s: 'DB', name: '李冠宇', d: 11, leave: false, ot: false, cover: '', base: { leave: true, ot: false, cover: '' } }]
+  });
+  assert(!(edited.conflicts || []).length, 'leader could not cancel locked leave: ' + JSON.stringify(edited.conflicts));
+  const log = JSON.stringify(ctx.v2Load_(ctx.SpreadsheetApp.openById()).log || []);
+  assert(/張家豪/.test(log) && /測試乙/.test(log) && /改前/.test(log) && /改後/.test(log), 'cover reassignment was not logged: ' + log);
+});
+
 await test('leader still follows the person after event rebuild', async () => {
   const ctx = await loadBackend(Date.UTC(2026, 11, 31, 4, 0, 0));
   seedState(ctx, '2026-12-31');
   setLeaders(ctx, { DA: 'Recipe|DA|陳怡君' });
   const token = session(ctx, 'admin');
-  assert(admin(ctx, token, 'dnSwap', { group: 'Recipe', from: '2027-01-10', records: 'keep' }).ok, 'swap failed');
+  assert(admin(ctx, token, 'dnSwap', { all: true, from: '2027-01-10', records: 'keep' }).ok, 'swap failed');
   assert(admin(ctx, token, 'move', { id: 'Recipe|DA|陳怡君', group: 'Recipe', shift: 'DB', from: '2027-01-05', records: 'keep' }).ok, 'move failed');
   ctx.clock.now = Date.UTC(2027, 0, 5, 4, 0, 0);
   ctx.v2_(ctx.SpreadsheetApp.openById(), { action: 'v2.pull', token });

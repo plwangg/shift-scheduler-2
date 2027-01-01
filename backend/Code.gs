@@ -344,8 +344,13 @@ function save_(ss, req) {
           result = mergeMonth_(mk, bM, sM, cM, conflicts);
         }
         if (result && !sameVal_(result, sM)) {
-          var lockedMonth = rejectClosedMonth_(mk, sM, result);
+          var lockedMonth = rejectClosedMonth_(mk, sM, result, legacyEditor_(ss, operator));
           if (lockedMonth) { conflicts.push(lockedMonth); continue; }
+          if (result) {
+            var auditWas = (next.auditLog || []).length;
+            auditClosedMonth_(next, mk, sM, result, operator, now);
+            next._closedAudit = (next._closedAudit || 0) + ((next.auditLog || []).length - auditWas);
+          }
           next.months[mk] = result;
           next.monthMeta[mk] = { time: now, by: operator };
           changedMonths.push(mk);
@@ -358,7 +363,8 @@ function save_(ss, req) {
       : (req.data && Array.isArray(req.data.auditLog) ? req.data.auditLog : []);
     var ids = {};
     next.auditLog.forEach(function (a) { ids[a.id] = true; });
-    var auditAdded = 0;
+    var auditAdded = next._closedAudit || 0;
+    delete next._closedAudit;
     incoming.forEach(function (x) {
       var a = sanitizeAudit_(x);
       if (!a || ids[a.id]) return;
@@ -1310,12 +1316,15 @@ function removeName_(roster, name) {
   });
 }
 function applySwap_(roster, g) {
-  if (GROUPS.indexOf(g) < 0) return;
-  var next = { DA: [], DB: [], NA: [], NB: [] };
-  SHIFTS.forEach(function (s) {
-    (roster[g][s] || []).forEach(function (n) { next[DN_SWAP[s]].push(n); });
+  var groups = (!g || g === '全體') ? GROUPS : [g];
+  groups.forEach(function (grp) {
+    if (GROUPS.indexOf(grp) < 0) return;
+    var next = { DA: [], DB: [], NA: [], NB: [] };
+    SHIFTS.forEach(function (s) {
+      (roster[grp][s] || []).forEach(function (n) { next[DN_SWAP[s]].push(n); });
+    });
+    roster[grp] = next;
   });
-  roster[g] = next;
 }
 function applyEvent_(bag, ev) {
   var p = ev.payload || {};
@@ -1330,7 +1339,7 @@ function applyEvent_(bag, ev) {
     removeName_(bag.roster, p.name);
     if (bag.roster[p.group][p.shift].indexOf(p.name) < 0) bag.roster[p.group][p.shift].push(p.name);
   } else if (ev.type === 'swap') {
-    applySwap_(bag.roster, p.group);
+    applySwap_(bag.roster, p.group || '');
   } else if (ev.type === 'anchor' && parseDate_(p.anchor) !== null) {
     bag.anchor = String(p.anchor);
   }
@@ -1416,6 +1425,32 @@ function groupNames_(roster, group) {
   SHIFTS.forEach(function (s) { names = names.concat((roster[group] && roster[group][s]) || []); });
   return names;
 }
+function swapNames_(st, from, payload) {
+  if (payload && payload.group && payload.group !== '全體' && !payload.all) return groupNames_(rosterOn_(st, from), payload.group);
+  return swapAffectedNames_(st, from, '');
+}
+function swapAffectedNames_(st, from, until) {
+  var want = {};
+  function add(n) { if (n) want[norm_(n)] = n; }
+  function addRoster(iso) {
+    var roster = rosterOn_(st, iso);
+    GROUPS.forEach(function (g) { groupNames_(roster, g).forEach(add); });
+  }
+  addRoster(from);
+  (st.rosterHistory || []).forEach(function (v) { if (v.from >= from && (!until || v.from < until)) addRoster(v.from); });
+  eachDayFrom_(st, from, function (mk, g, d, iso, rec) {
+    if (until && iso >= until) return;
+    addRoster(iso);
+    SHIFTS.forEach(function (s) {
+      ((rec.leave && rec.leave[s]) || []).forEach(add);
+      ((rec.ot && rec.ot[s]) || []).forEach(add);
+      if (rec.cover && rec.cover[s]) Object.keys(rec.cover[s]).forEach(function (otName) { add(otName); add(rec.cover[s][otName]); });
+      var dr = rec.draw && rec.draw[s];
+      if (dr) ['order', 'win', 'first'].forEach(function (k) { (dr[k] || []).forEach(add); });
+    });
+  });
+  return Object.keys(want).map(function (k) { return want[k]; });
+}
 function clearPeopleRecords_(st, from, names, until, by) {
   var want = {};
   (names || []).forEach(function (n) { if (n) want[norm_(n)] = n; });
@@ -1469,7 +1504,39 @@ function changedPeople_(before, after) {
 
 function closedDay_(iso) { return iso <= today_(); }
 
-function rejectClosedMonth_(mk, before, after) {
+function auditClosedMonth_(st, mk, before, after, operator, now) {
+  var today = today_();
+  DNS.forEach(function (dn) {
+    GROUPS.forEach(function (g) {
+      for (var d = 1; d <= daysInMonth_(mk); d++) {
+        var iso = mk + '-' + pad2_(d);
+        if (iso > today) continue;
+        var bL = before.shifts[dn][g].leaves[d] || [], aL = after.shifts[dn][g].leaves[d] || [];
+        var bO = before.shifts[dn][g].overtime[d] || [], aO = after.shifts[dn][g].overtime[d] || [];
+        if (sameVal_(bL, aL) && sameVal_(bO, aO)) continue;
+        st.auditLog = st.auditLog || [];
+        st.auditLog.push({
+          id: Utilities.getUuid(), timestamp: now, operator: operator, action: '鎖定後修改', month: mk,
+          shift: DN_LABEL[dn], group: g, date: iso,
+          detail: '改前 請假 ' + JSON.stringify(bL) + ' 加班 ' + JSON.stringify(bO) + '；改後 請假 ' + JSON.stringify(aL) + ' 加班 ' + JSON.stringify(aO)
+        });
+      }
+    });
+  });
+}
+function legacyEditor_(ss, operator) {
+  if (isAdminName_(operator)) return { role: 'admin', shift: '' };
+  var sh = ss.getSheetByName(SHEET_V2);
+  if (!sh || sh.getLastRow() < 2) return { role: 'member', shift: '' };
+  var st = v2Load_(ss);
+  var found = null;
+  SHIFTS.forEach(function (s) {
+    var id = st.leaders && st.leaders[s];
+    if (id && norm_(parseId_(id).name) === norm_(operator)) found = { role: 'leader', shift: s };
+  });
+  return found || { role: 'member', shift: '' };
+}
+function rejectClosedMonth_(mk, before, after, editor) {
   var n = daysInMonth_(mk), today = today_();
   for (var di = 0; di < DNS.length; di++) for (var gi = 0; gi < GROUPS.length; gi++) {
     var dn = DNS[di], g = GROUPS[gi];
@@ -1478,9 +1545,9 @@ function rejectClosedMonth_(mk, before, after) {
       if (iso > today) continue;
       var bL = (before.shifts[dn][g].leaves[d] || []), aL = (after.shifts[dn][g].leaves[d] || []);
       var bO = (before.shifts[dn][g].overtime[d] || []), aO = (after.shifts[dn][g].overtime[d] || []);
-      if (!sameVal_(bL, aL) || !sameVal_(bO, aO)) {
-        return { scope: 'cell', month: mk, date: d, detail: iso + ' 今天與過去的請假、加班、代班紀錄不可修改' };
-      }
+      if (sameVal_(bL, aL) && sameVal_(bO, aO)) continue;
+      var allowed = editor && (editor.role === 'admin' || (editor.role === 'leader' && ((editor.shift.charAt(0) === 'D') === (dn === 'day'))));
+      if (!allowed) return { scope: 'cell', month: mk, date: d, detail: iso + ' 今天與過去的請假、加班、代班紀錄不可修改' };
     }
   }
   return null;
@@ -1950,12 +2017,14 @@ function v2Apply_(st, user, op, notices) {
   var self = user.role !== 'admin' && user.group === g && user.shift === s && user.name === name;
   if (!self && user.role !== 'admin' && !(user.role === 'leader' && shifts2_(user).indexOf(s) >= 0)) return user.role === 'leader' ? '只能幫本班與對班組員排班' : '只能修改自己的紀錄';
   var iso0 = mk + '-' + pad2_(d);
-  if (closedDay_(iso0)) return (+mk.slice(5)) + '/' + d + ' 今天與過去的請假、加班、代班紀錄不可修改';
+  if (closedDay_(iso0) && user.role === 'member') return (+mk.slice(5)) + '/' + d + ' 今天與過去的請假、加班、代班紀錄不可修改';
+  if (closedDay_(iso0) && user.role === 'leader' && shifts2_(user).indexOf(s) < 0) return '只能幫本班與對班組員排班';
   if ((rosterOn_(st, iso0)[g][s] || []).indexOf(name) < 0) return name + ' 已不在名單中';
   var tag = (+mk.slice(5)) + '/' + d + ' ';
   var base = op.base || {}, want = { leave: !!op.leave, ot: !!op.ot, cover: String(op.cover || '') };
   var opp = OPP[s], duty = dutyOf_(st, mk, d, s), r = rec_(st, mk, g, d);
   var keep = clone_(r), ver = st.version, keepNotes = st.notes.slice();
+  var beforeDay = JSON.stringify({ leave: r.leave || {}, ot: r.ot || {}, cover: r.cover || {}, draw: r.draw || {} });
   var iso = mk + '-' + pad2_(d), isLocked = locked_(st, iso), drawn = iso <= st.drawnTo;
   if (drawn) {
     SHIFTS.forEach(function (x) { ensureDraw_(st, mk, g, d, x); });
@@ -1964,6 +2033,7 @@ function v2Apply_(st, user, op, notices) {
   }
   var abort = function (msg) { st.months[mk][g][String(d)] = keep; st.version = ver; st.notes = keepNotes; return tag + msg; };
   var have = { leave: arr_(r.leave, s).indexOf(name) >= 0, ot: arr_(r.ot, s).indexOf(name) >= 0, cover: own_(covers_(r, s), name) || '' };
+  var beforeText = (have.leave ? '請假' : '未請假') + '、' + (have.ot ? '加班' : '未加班') + '、代班 ' + (have.cover || '無');
   var changed = function (k) { return want[k] !== (k === 'cover' ? String(base[k] || '') : !!base[k]) && want[k] !== have[k]; };
   var clash = ['leave', 'ot', 'cover'].some(function (k) { return changed(k) && have[k] !== (k === 'cover' ? String(base[k] || '') : !!base[k]); });
   if (clash) return tag + '這筆紀錄已在其他裝置修改，已保留雲端版本';
@@ -2051,8 +2121,12 @@ function v2Apply_(st, user, op, notices) {
     st.version++; st.dirty = true;
   }
   if (drawn) fill_(st, mk, g, d, s);
-  if (isLocked && !self && did.length) {
-    st.log.push({ at: nowStamp_(), by: user.name, date: iso, group: g, shift: s, text: name + ' ' + did.join('、') });
+  if (did.length && (closedDay_(iso) || (isLocked && !self))) {
+    var afterHave = { leave: arr_(r.leave, s).indexOf(name) >= 0, ot: arr_(r.ot, s).indexOf(name) >= 0, cover: own_(covers_(r, s), name) || '' };
+    var afterText = (afterHave.leave ? '請假' : '未請假') + '、' + (afterHave.ot ? '加班' : '未加班') + '、代班 ' + (afterHave.cover || '無');
+    var afterDay = JSON.stringify({ leave: r.leave || {}, ot: r.ot || {}, cover: r.cover || {}, draw: r.draw || {} });
+    st.log = st.log || [];
+    st.log.push({ at: nowStamp_(), by: user.name, date: iso, group: g, shift: s, text: name + ' ' + did.join('、') + '；改前 ' + beforeText + '；改後 ' + afterText + (beforeDay === afterDay ? '' : '；連帶改前 ' + beforeDay + '；連帶改後 ' + afterDay) });
     st.log = st.log.slice(-LOG_KEEP);
   }
   if (changed('ot') && want.ot && !confirmed_(r, s, name)) notices.push(tag + '名額已滿，列為候補');
@@ -2252,13 +2326,13 @@ function v2Admin_(st, user, req) {
     commitEvents_(st);
     clearPeopleRecords_(st, mvFrom.from, [mp.name], '', by);
   } else if (c === 'dnSwap') {
+    if (v.group) return fail_('BAD_REQUEST', '請重新整理頁面後改用全體日夜切換');
+    if (v.all !== true) return fail_('BAD_REQUEST', '請重新整理頁面後改用全體日夜切換');
     var swFrom = futureFrom_(v); if (swFrom.err) return swFrom.err;
-    if (GROUPS.indexOf(v.group) < 0) return fail_('BAD_REQUEST', '組別錯誤');
-    var swNames = groupNames_(rosterOn_(st, swFrom.from), v.group);
-    var swEv = makeEvent_(st, swFrom.from, 'swap', { group: v.group }, by);
+    var swEv = makeEvent_(st, swFrom.from, 'swap', { all: true, group: '全體' }, by);
     st.rosterEvents.push(swEv);
     commitEvents_(st);
-    clearPeopleRecords_(st, swFrom.from, swNames, '', by);
+    clearPeopleRecords_(st, swFrom.from, swapAffectedNames_(st, swFrom.from, ''), '', by);
   } else if (c === 'updateEvent' || c === 'cancelEvent') {
     var ev = findEvent_(st, v.id);
     if (!ev) return fail_('NOT_FOUND', '找不到這筆異動');
@@ -2274,8 +2348,7 @@ function v2Admin_(st, user, req) {
       if (nextFrom.from !== ev.from && contentChanged) return fail_('BAD_REQUEST', '一次只能改日期或只能改內容');
       var earlier = nextFrom.from < ev.from;
       var oldFrom = ev.from;
-      var clearNames = ev.type === 'swap' ? groupNames_(rosterOn_(st, nextFrom.from), ev.payload.group)
-        : (ev.type === 'move' || ev.type === 'remove') ? [ev.payload.name] : [];
+      var swapPayload = ev.payload;
       st.rosterEvents = st.rosterEvents.filter(function (e) { return e.id !== ev.id; });
       if (v.group) ev.payload.group = v.group;
       if (v.shift) ev.payload.shift = v.shift;
@@ -2284,6 +2357,8 @@ function v2Admin_(st, user, req) {
       ev.from = nextFrom.from;
       st.rosterEvents.push(ev);
       commitEvents_(st);
+      var clearNames = ev.type === 'swap' ? swapNames_(st, nextFrom.from, swapPayload)
+        : (ev.type === 'move' || ev.type === 'remove') ? [ev.payload.name] : [];
       if (earlier && clearNames.length) clearPeopleRecords_(st, nextFrom.from, clearNames, oldFrom, by);
     }
   } else if (c === 'settings') {
