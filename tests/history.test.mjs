@@ -296,6 +296,70 @@ await test('editing a scheduled add keeps that event date', async () => {
   });
 });
 
+await test('move preview lists draw slots that will be cleared', async () => {
+  await withPage(async (page, origin) => {
+    await loginAdmin(page, origin);
+    const future = await page.evaluate(() => {
+      const t = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Taipei', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
+      return new Date(Date.parse(t + 'T00:00:00Z') + 5 * 86400000).toISOString().slice(0, 10);
+    });
+    await page.evaluate((iso) => {
+      const st = JSON.parse(localStorage.getItem('shift2.demo.state'));
+      const mk = iso.slice(0, 7), d = String(+iso.slice(8));
+      st.months[mk] = st.months[mk] || {};
+      st.months[mk].Recipe = st.months[mk].Recipe || {};
+      st.months[mk].Recipe[d] = { leave: {}, ot: { DA: ['張家豪'] }, cover: {}, draw: { DA: { cap: 1, order: ['張家豪'], win: ['張家豪'] } } };
+      localStorage.setItem('shift2.demo.state', JSON.stringify(st));
+    }, future);
+    await page.reload();
+    await page.waitForSelector('body:not(.locked), #authForm');
+    if (await page.locator('body.locked').count()) await page.getByRole('button', { name: '管理員' }).click();
+    await page.locator('[data-view-btn="people"]').locator('visible=true').click();
+    await page.locator('#btnAdmin').click();
+    await page.locator('#admFrom').fill(future);
+    await page.locator('#admFrom').dispatchEvent('change');
+    const row = page.locator('.adm-row[data-id="Recipe|DA|張家豪"]');
+    await row.locator('[data-person]').click();
+    await page.locator('#admEditShift').selectOption('DB');
+    await page.locator('.adm-row.open').getByRole('button', { name: '套用' }).click();
+    const text = await page.locator('#admPreview').innerText();
+    assert(text.includes('抽籤') && text.includes('張家豪'), 'preview did not list the draw slot: ' + text);
+    await page.locator('#admPreview').getByRole('button', { name: '返回' }).click();
+  });
+});
+
+await test('moving an add event earlier does not preview a clear', async () => {
+  await withPage(async (page, origin) => {
+    await loginAdmin(page, origin);
+    const dates = await page.evaluate(() => {
+      const t = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Taipei', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
+      const add = n => new Date(Date.parse(t + 'T00:00:00Z') + n * 86400000).toISOString().slice(0, 10);
+      return { later: add(8), earlier: add(4) };
+    });
+    await applyAdmin(page, 'add', { name: '預覽新人', group: 'Recipe', shift: 'DA', from: dates.later });
+    await page.evaluate((iso) => {
+      const st = JSON.parse(localStorage.getItem('shift2.demo.state'));
+      const mk = iso.slice(0, 7), d = String(+iso.slice(8));
+      st.months[mk] = st.months[mk] || {};
+      st.months[mk].Recipe = st.months[mk].Recipe || {};
+      st.months[mk].Recipe[d] = { leave: { DA: ['預覽新人'] }, ot: {}, cover: {} };
+      localStorage.setItem('shift2.demo.state', JSON.stringify(st));
+    }, dates.earlier);
+    await page.reload();
+    await page.waitForSelector('body:not(.locked), #authForm');
+    if (await page.locator('body.locked').count()) await page.getByRole('button', { name: '管理員' }).click();
+    await page.locator('[data-view-btn="people"]').locator('visible=true').click();
+    await page.locator('#btnAdmin').click();
+    await page.locator('#admFrom').fill(dates.earlier);
+    await page.locator('#admFrom').dispatchEvent('change');
+    const row = page.locator('#admEvents .adm-event', { hasText: '預覽新人' });
+    await row.getByRole('button', { name: '改日期' }).click();
+    const text = await page.locator('#admPreview').innerText();
+    assert(!text.includes('將清空') && !text.includes('清空後須由本人'), 'add date preview showed a clear warning: ' + text);
+    await page.locator('#admPreview').getByRole('button', { name: '返回' }).click();
+  });
+});
+
 await test('today records stay read-only in the day sheet', async () => {
   await withPage(async (page, origin) => {
     await loginAdmin(page, origin);

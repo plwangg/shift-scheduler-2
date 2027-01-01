@@ -864,6 +864,110 @@ await test('cleared records stay cleared after the date becomes today', async ()
   assert(!leaveOn(ctx, '2027-01-05', '張家豪'), 'cleared leave came back after the date arrived');
 });
 
+function seedDraw(ctx, iso, name, shift) {
+  const st = ctx.v2Load_(ctx.SpreadsheetApp.openById());
+  const mk = iso.slice(0, 7), d = String(+iso.slice(8));
+  st.drawnTo = '2027-01-14';
+  if (!st.months[mk]) st.months[mk] = {};
+  if (!st.months[mk].Recipe) st.months[mk].Recipe = {};
+  st.months[mk].Recipe[d] = { leave: {}, ot: { [shift]: [name] }, cover: {}, draw: { [shift]: { cap: 1, at: '2026-12-31', order: [name], win: [name] } } };
+  ctx.v2Save_(ctx.SpreadsheetApp.openById(), st);
+}
+function drawWin(ctx, iso, name) {
+  const rec = dayRec(ctx, iso);
+  if (!rec || !rec.draw) return false;
+  return Object.values(rec.draw).some(dr => (dr.win || []).includes(name));
+}
+
+await test('canceling a swap does not drop a later winning draw slot', async () => {
+  const ctx = await loadBackend(Date.UTC(2026, 11, 31, 4, 0, 0));
+  seedState(ctx, '2026-12-31');
+  const token = session(ctx, 'admin');
+  assert(admin(ctx, token, 'dnSwap', { group: 'Recipe', from: '2027-01-09' }).ok, 'swap failed');
+  const place = ctx.rosterOn_(ctx.v2Load_(ctx.SpreadsheetApp.openById()), '2027-01-11');
+  const shift = ['DA', 'DB', 'NA', 'NB'].find(s => (place.Recipe[s] || []).includes('張家豪'));
+  seedDraw(ctx, '2027-01-11', '張家豪', shift);
+  const ev = (ctx.v2Load_(ctx.SpreadsheetApp.openById()).rosterEvents || []).find(e => e.type === 'swap');
+  assert(admin(ctx, token, 'cancelEvent', { id: ev.id }).ok, 'cancel failed');
+  assert(drawWin(ctx, '2027-01-11', '張家豪'), 'canceling the swap dropped the winning draw slot');
+  assert((dayRec(ctx, '2027-01-11').ot[shift] || []).includes('張家豪'), 'canceling the swap dropped the overtime record');
+});
+
+await test('changing the anchor date does not drop draw slots', async () => {
+  const ctx = await loadBackend(Date.UTC(2026, 11, 31, 4, 0, 0));
+  seedState(ctx, '2026-12-31');
+  seedDraw(ctx, '2027-01-11', '張家豪', 'DA');
+  const token = session(ctx, 'admin');
+  assert(admin(ctx, token, 'settings', { anchor: '2026-12-18', from: '2027-01-05' }).ok, 'anchor change failed');
+  assert(drawWin(ctx, '2027-01-11', '張家豪'), 'anchor change dropped the winning draw slot');
+});
+
+await test('importing a roster does not drop existing draw slots', async () => {
+  const ctx = await loadBackend(Date.UTC(2026, 11, 31, 4, 0, 0));
+  seedState(ctx, '2026-12-31');
+  seedDraw(ctx, '2027-01-11', '張家豪', 'DA');
+  const token = session(ctx, 'admin');
+  const st = ctx.v2Load_(ctx.SpreadsheetApp.openById());
+  const roster = JSON.parse(JSON.stringify(st.roster));
+  roster.Recipe.DA = roster.Recipe.DA.filter(n => n !== '張家豪');
+  roster.Recipe.DB = [...roster.Recipe.DB, '張家豪'];
+  assert(admin(ctx, token, 'import', { from: '2027-01-05', roster, months: {}, anchor: st.anchor }).ok, 'import failed');
+  assert(drawWin(ctx, '2027-01-11', '張家豪'), 'import dropped the winning draw slot');
+});
+
+await test('settle does not rewrite today draw slots', async () => {
+  const ctx = await loadBackend(Date.UTC(2026, 11, 31, 4, 0, 0));
+  seedState(ctx, '2026-12-31');
+  const st = ctx.v2Load_(ctx.SpreadsheetApp.openById());
+  st.months['2026-12'].Recipe['31'].draw = { DB: { cap: 1, at: '2026-12-20', order: ['李冠宇', '不在名單'], win: ['不在名單'] } };
+  ctx.v2Save_(ctx.SpreadsheetApp.openById(), st);
+  const token = session(ctx, 'admin');
+  ctx.v2_(ctx.SpreadsheetApp.openById(), { action: 'v2.pull', token });
+  const draw = dayRec(ctx, '2026-12-31').draw.DB;
+  assert(draw.win.includes('不在名單'), 'settle rewrote today draw: ' + JSON.stringify(draw));
+});
+
+await test('updateEvent rejects changing date and content together', async () => {
+  const ctx = await loadBackend(Date.UTC(2026, 11, 31, 4, 0, 0));
+  seedState(ctx, '2026-12-31');
+  seedFutureLeave(ctx, '2027-01-08', '王志明', 'DA');
+  const token = session(ctx, 'admin');
+  assert(admin(ctx, token, 'dnSwap', { group: 'Recipe', from: '2027-01-10' }).ok, 'swap failed');
+  const ev = (ctx.v2Load_(ctx.SpreadsheetApp.openById()).rosterEvents || []).find(e => e.type === 'swap');
+  const updated = admin(ctx, token, 'updateEvent', { id: ev.id, from: '2027-01-06', group: 'Inform' });
+  assert(updated.ok === false, 'combined date and group change was accepted');
+  assert(leaveOn(ctx, '2027-01-08', '王志明') === 'DA', 'combined update cleared the wrong group');
+  const after = (ctx.v2Load_(ctx.SpreadsheetApp.openById()).rosterEvents || []).find(e => e.id === ev.id);
+  assert(after.from === '2027-01-10' && after.payload.group === 'Recipe', 'combined update changed the event');
+});
+
+await test('v1 clear of a covered leave also logs the unpaired cover', async () => {
+  const ctx = await loadBackend(Date.UTC(2026, 11, 31, 4, 0, 0));
+  const roster = {
+    Recipe: { DA: ['張家豪', '李冠宇'], DB: ['陳怡君'], NA: ['蔡承恩'], NB: ['楊宗翰'] },
+    Inform: { DA: ['王志明'], DB: ['林佳慧'], NA: ['吳柏廷'], NB: ['黃詩涵'] },
+    Review: { DA: ['周子傑'], DB: ['許庭瑄'], NA: ['鄭宇翔'], NB: ['劉品妍'] }
+  };
+  const month = {
+    version: 3,
+    shifts: {
+      day: { Recipe: { leaves: { 2: [{ leave: '張家豪', sub: '陳怡君' }] }, overtime: {} }, Inform: { leaves: {}, overtime: {} }, Review: { leaves: {}, overtime: {} } },
+      night: { Recipe: { leaves: {}, overtime: {} }, Inform: { leaves: {}, overtime: {} }, Review: { leaves: {}, overtime: {} } }
+    }
+  };
+  const snap = {
+    version: 1, roster, rosterHistory: [{ from: '0001-01-01', anchor: '2026-12-16', roster }],
+    rosterMeta: {}, settings: { anchorDate: '2026-12-16', anchor: '2026-12-16' }, months: { '2027-01': month }, monthMeta: {}, auditLog: []
+  };
+  const ss = ctx.SpreadsheetApp.openById();
+  ss.insertSheet('狀態快照').getRange(2, 1, 1, 2).setValues([['state:0', JSON.stringify(snap)]]);
+  const nextRoster = { ...roster, Recipe: { DA: ['李冠宇'], DB: ['陳怡君', '張家豪'], NA: ['蔡承恩'], NB: ['楊宗翰'] } };
+  assert(ctx.save_(ss, { action: 'save', operator: '第一版', baseVersion: 1, config: { roster: nextRoster } }).ok, 'v1 save failed');
+  const log = (ctx.readSnapshot_(ss).auditLog || []).map(a => a.detail || '').join('\n');
+  assert(/清空 張家豪 的請假/.test(log), 'leave clear was not logged');
+  assert(/解除代班 陳怡君/.test(log), 'cover unpair was not logged: ' + log);
+});
+
 await test('leader still follows the person after event rebuild', async () => {
   const ctx = await loadBackend(Date.UTC(2026, 11, 31, 4, 0, 0));
   seedState(ctx, '2026-12-31');
