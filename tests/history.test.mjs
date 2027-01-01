@@ -33,9 +33,7 @@ async function withPage(fn) {
 async function confirmAdminPreview(page) {
   const preview = page.locator('#admPreview');
   await preview.waitFor({ state: 'visible' });
-  const keep = preview.getByRole('button', { name: '保留原紀錄並套用' });
-  if (await keep.isVisible().catch(() => false)) await keep.click();
-  else await preview.getByRole('button', { name: '確認儲存' }).click();
+  await preview.getByRole('button', { name: '確認儲存' }).click();
   await preview.waitFor({ state: 'hidden' });
 }
 
@@ -254,7 +252,7 @@ await test('manual tomorrow date is not overwritten by swap suggestion', async (
   });
 });
 
-await test('cancel preview keeps a back button and lists swap records', async () => {
+await test('cancel preview keeps a back button and says cleared records stay gone', async () => {
   await withPage(async (page, origin) => {
     await loginAdmin(page, origin);
     const future = await page.evaluate(() => {
@@ -269,8 +267,7 @@ await test('cancel preview keeps a back button and lists swap records', async ()
     await preview.waitFor({ state: 'visible' });
     assert(await preview.getByRole('button', { name: '返回' }).isVisible(), 'cancel preview missing back');
     const text = await preview.innerText();
-    assert(!text.includes('沒有受影響的請假或加班'), 'cancel swap hid affected records: ' + text);
-    assert(/請假|加班/.test(text), 'cancel swap did not list records: ' + text);
+    assert(text.includes('不會恢復'), 'cancel preview did not say cleared records stay gone: ' + text);
     await preview.getByRole('button', { name: '返回' }).click();
   });
 });
