@@ -736,6 +736,102 @@ await test('all input orders of record-moving events produce the same roster and
   }
 });
 
+await test('move clears that person from the effective date and leaves the day before', async () => {
+  const ctx = await loadBackend(Date.UTC(2026, 11, 31, 4, 0, 0));
+  seedState(ctx, '2026-12-31');
+  seedFutureLeave(ctx, '2027-01-09', '張家豪', 'DA');
+  const st = ctx.v2Load_(ctx.SpreadsheetApp.openById());
+  st.months['2027-01'].Recipe['10'] = { leave: { DA: ['張家豪'] }, ot: {}, cover: {} };
+  ctx.v2Save_(ctx.SpreadsheetApp.openById(), st);
+  const token = session(ctx, 'admin');
+  assert(admin(ctx, token, 'move', { id: 'Recipe|DA|張家豪', group: 'Recipe', shift: 'DB', from: '2027-01-10' }).ok, 'move failed');
+  assert(leaveOn(ctx, '2027-01-09', '張家豪') === 'DA', 'day before effective date was cleared');
+  assert(!leaveOn(ctx, '2027-01-10', '張家豪'), 'effective-day leave was not cleared');
+  const log = JSON.stringify(ctx.v2Load_(ctx.SpreadsheetApp.openById()).log || []);
+  assert(/清空/.test(log) && /張家豪/.test(log), 'cleared leave was not logged');
+});
+
+await test('move releases cover on both sides and keeps the other person record', async () => {
+  const ctx = await loadBackend(Date.UTC(2026, 11, 31, 4, 0, 0));
+  seedState(ctx, '2026-12-31');
+  const st = ctx.v2Load_(ctx.SpreadsheetApp.openById());
+  st.months['2027-01'] = { Recipe: { '12': { leave: { DA: ['陳怡君'] }, ot: { DB: ['張家豪'] }, cover: { DB: { 張家豪: '陳怡君' } } } } };
+  ctx.v2Save_(ctx.SpreadsheetApp.openById(), st);
+  const token = session(ctx, 'admin');
+  assert(admin(ctx, token, 'move', { id: 'Recipe|DA|張家豪', group: 'Recipe', shift: 'DB', from: '2027-01-10' }).ok, 'move failed');
+  const rec = dayRec(ctx, '2027-01-12');
+  assert(!(rec.ot && rec.ot.DB || []).includes('張家豪'), 'mover overtime was not cleared');
+  assert((rec.leave && rec.leave.DA || []).includes('陳怡君'), 'covered person leave was removed');
+  assert(!(rec.cover && rec.cover.DB && rec.cover.DB['張家豪']), 'cover pairing remained');
+});
+
+await test('day-night swap clears the whole group from the effective date', async () => {
+  const ctx = await loadBackend(Date.UTC(2026, 11, 31, 4, 0, 0));
+  seedState(ctx, '2026-12-31');
+  seedFutureLeave(ctx, '2027-01-10', '張家豪', 'DA');
+  const st = ctx.v2Load_(ctx.SpreadsheetApp.openById());
+  st.months['2027-01'].Recipe['10'].leave.NA = ['蔡承恩'];
+  st.months['2027-01'].Inform = { '10': { leave: { DA: ['王志明'] }, ot: {}, cover: {} } };
+  ctx.v2Save_(ctx.SpreadsheetApp.openById(), st);
+  const token = session(ctx, 'admin');
+  assert(admin(ctx, token, 'dnSwap', { group: 'Recipe', from: '2027-01-10' }).ok, 'swap failed');
+  assert(!leaveOn(ctx, '2027-01-10', '張家豪'), 'swapped person leave remained');
+  assert(!leaveOn(ctx, '2027-01-10', '蔡承恩'), 'other swapped person leave remained');
+  const inform = dayRec(ctx, '2027-01-10', 'Inform');
+  assert((inform.leave.DA || []).includes('王志明'), 'other group leave was cleared');
+});
+
+await test('cancel does not restore cleared records', async () => {
+  const ctx = await loadBackend(Date.UTC(2026, 11, 31, 4, 0, 0));
+  seedState(ctx, '2026-12-31');
+  seedFutureLeave(ctx, '2027-01-12', '張家豪', 'DA');
+  const token = session(ctx, 'admin');
+  assert(admin(ctx, token, 'move', { id: 'Recipe|DA|張家豪', group: 'Recipe', shift: 'DB', from: '2027-01-10' }).ok, 'move failed');
+  const ev = (ctx.v2Load_(ctx.SpreadsheetApp.openById()).rosterEvents || []).find(e => e.type === 'move');
+  assert(admin(ctx, token, 'cancelEvent', { id: ev.id }).ok, 'cancel failed');
+  assert(!leaveOn(ctx, '2027-01-12', '張家豪'), 'cancel restored cleared leave');
+});
+
+await test('later roster events do not change records registered after a clear', async () => {
+  const ctx = await loadBackend(Date.UTC(2026, 11, 31, 4, 0, 0));
+  seedState(ctx, '2026-12-31');
+  const token = session(ctx, 'admin');
+  assert(admin(ctx, token, 'move', { id: 'Recipe|DA|張家豪', group: 'Recipe', shift: 'DB', from: '2027-01-10' }).ok, 'move failed');
+  seedFutureLeave(ctx, '2027-01-12', '張家豪', 'DB');
+  assert(admin(ctx, token, 'dnSwap', { group: 'Inform', from: '2027-01-11' }).ok, 'unrelated swap failed');
+  const ev = (ctx.v2Load_(ctx.SpreadsheetApp.openById()).rosterEvents || []).find(e => e.type === 'move');
+  assert(admin(ctx, token, 'updateEvent', { id: ev.id, shift: 'NA' }).ok, 'retarget failed');
+  assert(leaveOn(ctx, '2027-01-12', '張家豪') === 'DB', 'later event changed a newly registered leave');
+});
+
+await test('moving an event earlier clears only the newly covered dates', async () => {
+  const ctx = await loadBackend(Date.UTC(2026, 11, 31, 4, 0, 0));
+  seedState(ctx, '2026-12-31');
+  seedFutureLeave(ctx, '2027-01-08', '張家豪', 'DA');
+  const st = ctx.v2Load_(ctx.SpreadsheetApp.openById());
+  st.months['2027-01'].Recipe['12'] = { leave: { DB: ['張家豪'] }, ot: {}, cover: {} };
+  ctx.v2Save_(ctx.SpreadsheetApp.openById(), st);
+  const token = session(ctx, 'admin');
+  assert(admin(ctx, token, 'move', { id: 'Recipe|DA|張家豪', group: 'Recipe', shift: 'DB', from: '2027-01-10' }).ok, 'move failed');
+  assert(leaveOn(ctx, '2027-01-08', '張家豪') === 'DA', 'date before original event was cleared too early');
+  const ev = (ctx.v2Load_(ctx.SpreadsheetApp.openById()).rosterEvents || []).find(e => e.type === 'move');
+  assert(admin(ctx, token, 'updateEvent', { id: ev.id, from: '2027-01-06' }).ok, 'earlier date failed');
+  assert(!leaveOn(ctx, '2027-01-08', '張家豪'), 'newly covered date was not cleared');
+  assert(leaveOn(ctx, '2027-01-12', '張家豪') === 'DB', 'record registered after the original clear was removed');
+});
+
+await test('cleared records stay cleared after the date becomes today', async () => {
+  const ctx = await loadBackend(Date.UTC(2026, 11, 31, 4, 0, 0));
+  seedState(ctx, '2026-12-31');
+  seedFutureLeave(ctx, '2027-01-05', '張家豪', 'DA');
+  const token = session(ctx, 'admin');
+  assert(admin(ctx, token, 'move', { id: 'Recipe|DA|張家豪', group: 'Recipe', shift: 'DB', from: '2027-01-05' }).ok, 'move failed');
+  assert(!leaveOn(ctx, '2027-01-05', '張家豪'), 'leave was not cleared');
+  ctx.clock.now = Date.UTC(2027, 0, 5, 4, 0, 0);
+  ctx.v2_(ctx.SpreadsheetApp.openById(), { action: 'v2.pull', token });
+  assert(!leaveOn(ctx, '2027-01-05', '張家豪'), 'cleared leave came back after the date arrived');
+});
+
 await test('leader still follows the person after event rebuild', async () => {
   const ctx = await loadBackend(Date.UTC(2026, 11, 31, 4, 0, 0));
   seedState(ctx, '2026-12-31');
